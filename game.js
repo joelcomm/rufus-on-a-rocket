@@ -4,6 +4,7 @@
   const canvas = $('view'), params = new URLSearchParams(location.search);
   const ORIGIN = 4096, ATLAS = 256, TEXEL = 160, SPEED = 62, CEILING = 1000, CLEARANCE = 6, DAY = 960;
   const BOOST = 1.3;   // extra speed at full boost
+  const TURN = .85, CLIMB = 46;   // radians a second at full lock; metres a second up or down at full stick
   const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
   const sstep = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
   const mix3 = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
@@ -51,7 +52,8 @@
   addEventListener('keydown', e => {
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     if (e.code.startsWith('Arrow') || e.code === 'Space') e.preventDefault();
-    keys.add(e.code);
+    if (e.code === 'KeyM' && !e.repeat) muted = !muted;
+    keys.add(e.code); startSound();
   });
   addEventListener('keyup', e => keys.delete(e.code));
   addEventListener('blur', () => keys.clear());
@@ -61,7 +63,7 @@
     $('swap').textContent = first ? 'click to step back out' : 'click to ride first person';
   }
   let drag = null;
-  canvas.onpointerdown = e => { canvas.focus(); canvas.setPointerCapture(e.pointerId); drag = {x: e.clientX, y: e.clientY, travel: 0, at: performance.now()}; };
+  canvas.onpointerdown = e => { startSound(); canvas.focus(); canvas.setPointerCapture(e.pointerId); drag = {x: e.clientX, y: e.clientY, travel: 0, at: performance.now()}; };
   canvas.onpointermove = e => {
     if (!drag) return;
     const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
@@ -74,6 +76,41 @@
     drag = null;
   };
   canvas.addEventListener('wheel', e => { e.preventDefault(); cam.dist = clamp(cam.dist * Math.exp(clamp(e.deltaY, -300, 300) * .0015), 3.5, 28); }, {passive: false});
+
+  // ---- engine sound, made here rather than recorded: hissing noise through two filters. A low one gives
+  // the steady rumble; a higher band opens into a roar as boost comes on, with a droning tone underneath
+  // that rises with the throttle. Browsers only allow sound after a key or a click, so it starts then. M mutes.
+  let sound = null, muted = false;
+  function startSound() {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (sound) { if (sound.ctx.state === 'suspended' && !document.hidden) sound.ctx.resume(); return; }
+    if (!Ctx) return;
+    const ctx = new Ctx(), buffer = ctx.createBuffer(1, 4 * ctx.sampleRate, ctx.sampleRate), data = buffer.getChannelData(0);
+    for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+    const node = (make, set) => { const n = make.call(ctx); set(n); return n; };
+    const hiss = node(ctx.createBufferSource, n => { n.buffer = buffer; n.loop = true; });
+    const filter = (type, f, q) => node(ctx.createBiquadFilter, n => { n.type = type; n.frequency.value = f; n.Q.value = q; });
+    const gain = v => node(ctx.createGain, n => { n.gain.value = v; });
+    const rumble = filter('lowpass', 180, .9), deep = filter('lowpass', 320, .5), roar = filter('bandpass', 700, .5);
+    const rumbleGain = gain(1.6), roarGain = gain(0), droneGain = gain(.05), master = gain(0);
+    const drone = node(ctx.createOscillator, n => { n.type = 'sawtooth'; n.frequency.value = 46; });
+    hiss.connect(rumble).connect(deep).connect(rumbleGain).connect(master);
+    hiss.connect(roar).connect(roarGain).connect(master);
+    drone.connect(droneGain).connect(deep);
+    master.connect(ctx.destination); hiss.start(); drone.start();
+    sound = {ctx, rumble, roar, roarGain, drone, droneGain, master};
+  }
+  function engineSound() {
+    if (!sound) return;
+    const t = sound.ctx.currentTime, b = fly.boost, strain = Math.abs(fly.turn) + Math.abs(fly.climb) / CLIMB, set = (param, v) => param.setTargetAtTime(v, t, .07);
+    set(sound.master.gain, muted ? 0 : .26 + .24 * b);
+    set(sound.rumble.frequency, 170 + 330 * b + 50 * strain);
+    set(sound.roarGain.gain, .035 + .32 * b + .03 * strain);
+    set(sound.roar.frequency, 600 + 1000 * b);
+    set(sound.drone.frequency, 44 + 40 * b + 5 * strain);
+    set(sound.droneGain.gain, .05 + .07 * b);
+  }
+  document.addEventListener('visibilitychange', () => { if (sound) sound.ctx[document.hidden ? 'suspend' : 'resume'](); });
 
   // ---- biome atlas: rebaked a few rows per frame whenever the flight nears its edge
   const atlas = {x: 0, z: 0, job: null, a: new Float32Array(ATLAS * ATLAS * 4), b: new Float32Array(ATLAS * ATLAS * 4), c: new Float32Array(ATLAS * ATLAS * 4)};
@@ -106,30 +143,20 @@
   function skyline() {
     let top = -1e9;
     for (const d of [0, 50, 110, 180, 260]) for (const side of d ? [-.35, 0, .35] : [0]) {
-      const a = fly.heading - fly.turn * .55 * d / (2 * fly.speed) + side;
+      const a = fly.heading - fly.turn * TURN * d / (2 * fly.speed) + side;
       World.sample(fly.x + Math.sin(a) * d, fly.z + Math.cos(a) * d, spot);
       if (spot.urban > .5) top = Math.max(top, spot.elev + .72 * towers(spot.urban) + 10 - .5 * d);
     }
     return top;
   }
 
-  // ---- what the air carries: snow, rain, petals, pollen, leaves, sand, spray and fireflies, each
-  // thicker or thinner with the country below, the weather, the hour and the height flown
+  // ---- what the air carries past the camera: snow where it is cold and rain under a storm. (The shader
+  // can also draw petals, pollen, leaves, sand, spray and fireflies; those are left switched off.)
   const specks = new Float32Array(8), carried = [0, 0, 0], WIND = [.8944272, .4472136], flock = [100, 0, 0];
   const FALL = [1.4, 9, .35, -.05, .9, .1, -.4, 0], BLOW = [3, 2, 2.5, 1.5, 3, 11, 6, .3];   // metres a second downward and downwind
-  function carry(dt, air, agl) {
-    const cold = sstep(.3, .15, here.T), night = air.weather[0], cloud = air.weather[1], land = sstep(-.02, .03, here.s);
-    const rain = air.rain * (1 - cold), dry = 1 - rain, low = h => Math.exp(-Math.max(agl, 0) / h);
-    const want = [
-      cold * (.3 + .4 * cloud + .5 * air.rain),
-      .9 * rain,
-      .45 * here.meadow * (1 - night) * dry * low(70),
-      .3 * land * here.lush * (1 - night) * dry * (1 - cold) * low(90),
-      .35 * here.forest * (1 - cold) * dry * low(60),
-      .8 * here.desert * low(30),
-      .7 * (1 - land) * (1 - cold) * low(9),
-      .6 * night * land * here.lush * (1 - cold) * dry * low(45)
-    ];
+  function carry(dt, air) {
+    const cold = sstep(.3, .15, here.T), cloud = air.weather[1];
+    const want = [cold * (.3 + .4 * cloud + .5 * air.rain), .9 * air.rain * (1 - cold), 0, 0, 0, 0, 0, 0];
     let sum = 0, fall = 0, blow = 0;
     for (let i = 0; i < 8; i++) { specks[i] += (want[i] - specks[i]) * ease(.6, dt); sum += specks[i]; fall += specks[i] * FALL[i]; blow += specks[i] * BLOW[i]; }
     if (sum > 1e-4) { fall /= sum; blow /= sum; }
@@ -234,7 +261,7 @@
     const elapsed = (now - last) / 1000 || .016; last = now;
     if (paused) return;
     tick(Math.min(.05, elapsed));
-    if (++drawn === 8) document.body.classList.add('ready');             // the picture has settled: lift the loading screen
+    if (drawn >= 0 && ++drawn >= 8 && performance.now() > 3200) { drawn = -1; document.body.classList.add('ready'); }   // the picture has settled and Rufus is aboard: lift the loading screen
     govern(elapsed);
   }
   function tick(dt) {
@@ -242,11 +269,11 @@
 
     // flight: W pushes the nose down and S pulls it up, A/D bank and turn; the floor rises ahead of obstacles
     const key = (...codes) => codes.some(c => keys.has(c)) ? 1 : 0;
-    fly.turn += (key('KeyD', 'ArrowRight') - key('KeyA', 'ArrowLeft') - fly.turn) * ease(3, dt);
-    let want = (key('KeyS', 'ArrowDown') - key('KeyW', 'ArrowUp')) * 30;
+    fly.turn += (key('KeyD', 'ArrowRight') - key('KeyA', 'ArrowLeft') - fly.turn) * ease(5.5, dt);
+    let want = (key('KeyS', 'ArrowDown') - key('KeyW', 'ArrowUp')) * CLIMB * (1 + .5 * fly.boost);
     if (want > 0) want *= clamp((CEILING - fly.y) / 80, 0, 1);
-    fly.climb += (want - fly.climb) * ease(2.5, dt);
-    fly.heading -= fly.turn * .55 * dt;
+    fly.climb += (want - fly.climb) * ease(4.5, dt);
+    fly.heading -= fly.turn * TURN * dt;
     const before = fly.y;
     fly.y += fly.climb * dt;
     const floor = Math.max(fly.floor, skyline());
@@ -262,7 +289,7 @@
     // floating origin and rider frame (L left, U up, F forward)
     originK[0] = Math.round(fly.x / ORIGIN); originK[1] = Math.round(fly.z / ORIGIN);
     const ox = originK[0] * ORIGIN, oz = originK[1] * ORIGIN;
-    const pitch = Math.atan2(fly.vy, fly.speed) * .9, roll = fly.turn * .6 + .03 * Math.sin(time * 1.3);
+    const pitch = Math.atan2(fly.vy, fly.speed), roll = fly.turn * .85 + .03 * Math.sin(time * 1.3);
     const F = [Math.sin(fly.heading) * Math.cos(pitch), Math.sin(pitch), Math.cos(fly.heading) * Math.cos(pitch)];
     const L0 = [Math.cos(fly.heading), 0, -Math.sin(fly.heading)], U0 = cross(F, L0);
     const L = L0.map((v, i) => v * Math.cos(roll) + U0[i] * Math.sin(roll)), U = U0.map((v, i) => v * Math.cos(roll) - L0[i] * Math.sin(roll));
@@ -297,7 +324,7 @@
     const stormy = force.storm !== undefined ? force.storm : sstep(.2, .5, air.weather[1]);
     air.rain = stormy * stormAt(fly.x, fly.z);
     const flash = lightning(dt, stormy, ox, oz);
-    const wafted = carry(dt, air, fly.y - fly.under);
+    const wafted = carry(dt, air);
     expression(dt);
     // birds keep near the rocket's height, well clear of the ground, and stay down at night, in the cold and in the rain
     const ground = Math.max(here.elev, 0), roost = clamp(fly.y - 45, ground + 45, ground + 320);
@@ -307,12 +334,13 @@
     const past = [Math.sin(fly.heading) * fly.speed, fly.vy, Math.cos(fly.heading) * fly.speed].map((v, i) => (wafted[i] - v) * .0028);   // a speck's travel past the camera in one exposure
     const shared = {originK, macro: [atlas.x - ox, atlas.z - oz, 1 / (ATLAS * TEXEL)]};
     engine.probe(LOOK, 9, {...shared, probe: flag[1], probeP: [rider[0], rider[2], Math.sin(fly.heading), Math.cos(fly.heading)],
-      probeK: -fly.turn * .55 / (2 * fly.speed), probeC: [eye[0], eye[2]]}, onProbe);
+      probeK: -fly.turn * TURN / (2 * fly.speed), probeC: [eye[0], eye[2]]}, onProbe);
     engine.draw({eye, target, up, zoom: 1.9 - .34 * fly.boost, origin: [ox, oz], mover: {pos: rider, rot: riderRot}, shutter: .3 + .45 * fly.boost},
       air, time, scale, {...shared, probe: flag[0], sunColor: air.sunColor, weather: air.weather,
         riderPos: rider, riderRot, fpv: cam.first ? 1 : 0, boost: fly.boost, stormy, bolt, flash, blink: face.blink, lick: face.lick, wag: face.wag,
-        flurry: specks.subarray(0, 4), flurry2: specks.subarray(4), drift: carried, streak: past, bend: -fly.turn * .55 / (2 * fly.speed), flock});
+        flurry: specks.subarray(0, 4), flurry2: specks.subarray(4), drift: carried, streak: past, bend: -fly.turn * TURN / (2 * fly.speed), flock});
     hud(dt);
+    engineSound();
   }
 
   function launch() {
@@ -329,10 +357,10 @@
 
   // Console handle for exploring: RocketPup.go('city'), RocketPup.time(.7), RocketPup.fly.y = 300
   window.RocketPup = {
-    fly, cam, specks, force, strike, stormAt, face, biomes: Object.keys(World.names),
+    fly, cam, specks, force, strike, stormAt, face, get sound() { return sound; }, biomes: Object.keys(World.names),
     go(biome) { const p = World.find(biome, fly.x, fly.z); if (p) { fly.x = p.x; fly.z = p.z; fly.floor = fly.under = -1e9; } return p; },
     time(t) { if (t !== undefined) tod = t; return tod; },
-    pause(on = !paused) { paused = on; return paused; },
+    pause(on = !paused) { paused = on; if (sound) sound.ctx[on ? 'suspend' : 'resume'](); return paused; },
     // Advance n frames by hand and report the average GPU milliseconds per frame; adapt lets the resolution governor run.
     step(n = 1, dt = 1 / 60, adapt = false) {
       const gl = canvas.getContext('webgl2'), t0 = performance.now();

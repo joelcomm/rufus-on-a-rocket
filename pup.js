@@ -7,7 +7,7 @@
 function rocketPup() {
   const {group, blend, cut, hide, place, sphere, box, cylinder, torus, ellipsoid, capsule} = Merlin;
   const WHITE = 0, RED = 1, STEEL = 2, CHROME = 3, FUR = 4, BEARD = 5, EYE = 6, NOSE = 7, TONGUE = 8, COLLAR = 9, GOLD = 10, LEATHER = 11,
-    FLAME = 12, EAR = 13, BROW = 14, BIB = 15, GLINT = 16, TAG = 17, LID = 18;
+    FLAME = 12, EAR = 13, BROW = 14, BIB = 15, GLINT = 16, TAG = 17, LID = 18, MOUTH = 19;
   // fur: shagginess of the coat; silver: how many grey hairs run through it; flag: the collar's ribbon.
   const materials = [
     {color: [.80, .80, .78], gloss: .85}, {color: [.60, .035, .03], gloss: .85}, {color: [.07, .07, .08], gloss: .55},
@@ -15,7 +15,7 @@ function rocketPup() {
     {color: [.011, .006, .004], gloss: .55}, {color: [.012, .012, .012], gloss: .7}, {color: [.8, .3, .36], gloss: .45},
     {color: [.6, .03, .04], gloss: .25, flag: 1}, {color: [.85, .6, .15], gloss: .95}, {color: [.2, .09, .04], gloss: .3},
     {color: [1, .7, .35], glow: 5}, {color: [.022, .02, .021], fur: 1.5, silver: .4}, {color: [.05, .048, .047], fur: 1.3, silver: .7},
-    {color: [.74, .73, .7], fur: 1.3}, {color: [1, 1, 1], glow: .35}, {color: [.015, .015, .017], gloss: .9}, {color: [.05, .045, .045], gloss: .1}
+    {color: [.74, .73, .7], fur: 1.3}, {color: [1, 1, 1], glow: .35}, {color: [.015, .015, .017], gloss: .9}, {color: [.05, .045, .045], gloss: .1}, {color: [.07, .014, .018], gloss: .35}
   ];
   const alongZ = (shape, z) => place(shape, 0, 0, z, 0, 0, Math.PI / 2);
   const both = part => [part(1), part(-1)];
@@ -54,14 +54,23 @@ function rocketPup() {
     place(tail, 0, .60, -.46, 0, '(.45+.12*boost)*sin(wag)')
   );
 
+  // The lower jaw hangs from a hinge at the back of the mouth. It drops open before the tongue comes
+  // out and shuts after the tongue is back in, and it bobs as he pants. The tongue lies along it and
+  // lolls over the front, further when boost has him excited (lick above 1).
+  const jaw = group(
+    place(ellipsoid([.07, .05, .07], BEARD), 0, -.045, .07),                                 // chin beard
+    place(ellipsoid([.045, .01, .055], MOUTH), 0, -.003, .115),
+    place(ellipsoid([.03, .009, .06], TONGUE), .005, .006, '.09+.075*smoothstep(.3,1.,lick)+.06*max(lick-1.,0.)', 0, 0,
+      '.2+.55*smoothstep(.5,1.2,lick)+.1*min(lick,1.)*sin(clock*13.)+.1*boost*sin(clock*31.)')
+  );
+
   // Drop ears: long wavy flaps hinged high on the skull, streaming back in the wind.
   const ear = blend(.04, place(ellipsoid([.04, .14, .09], EAR), 0, -.13, 0), place(sphere(.062, EAR), 0, -.25, -.01));
   const head = group(
     blend(.045,
       place(sphere(.185, FUR), 0, .98, .25),
       place(ellipsoid([.085, .075, .11], BEARD), 0, .93, .41),
-      ...both(s => place(ellipsoid([.075, .06, .075], BEARD), s * .075, .89, .415, s * .5)),  // moustache flaring to each side
-      place(ellipsoid([.07, .05, .065], BEARD), 0, .85, .395),                                // chin beard
+      ...both(s => place(ellipsoid([.075, .05, .075], BEARD), s * .075, .9, .415, s * .5)),  // moustache flaring to each side
       ...both(s => place(ellipsoid([.052, .028, .036], BROW), s * .082, 1.068, .385, 0, s * .22)),
       place(sphere(.06, FUR), 0, 1.125, .23)
     ),
@@ -71,7 +80,9 @@ function rocketPup() {
     ...both(s => place(sphere(.0055, GLINT), s * .086 + .013, 1.014, .4345)),
     ...both(s => place(sphere(.0432, LID), s * .086, '.997+.042*(1.-blink)', '.4-.037*(1.-blink)')),             // eyelids: tucked under the brow, down over the eye for a blink
     place(ellipsoid([.042, .033, .03], NOSE), 0, .948, .522),
-    place(ellipsoid([.032, .011, .07], TONGUE), .01, '.9-.032*lick', '.4+.088*lick', 0, 0, '1.05+.12*sin(clock*13.)+.1*boost*sin(clock*31.)')   // drawn back into the mouth when lick is 0
+    place(ellipsoid([.05, .012, .055], MOUTH), 0, .893, .44),                                 // the roof of the mouth, hidden until the jaw drops
+    place(ellipsoid([.042, .028, .045], MOUTH), 0, .874, .41),                                // the back of the mouth
+    place(jaw, 0, .895, .33, 0, 0, '.46*smoothstep(0.,.5,lick)+.06*min(lick,1.)*sin(clock*9.)')
   );
   const collar = group(
     place(torus(.112, .022, COLLAR), 0, .80, .155, 0, 0, -1.17),
