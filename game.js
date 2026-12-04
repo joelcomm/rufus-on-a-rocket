@@ -153,6 +153,13 @@
       top: (a, b) => Math.abs(a) < 25.5 && Math.abs(b) < 14 ? 51 : -1e9,
       gate: {lane: 9, zone: 320, glide: m => 24 + .25 * Math.max(m - 14, 0), keep: 3.2, wide: 3.2, ease: 70, inside: 16,
         cap: (s, m) => 19.3 + Math.sqrt(Math.max(53.4 - s * s, 0)) + .4 * Math.max(m - 12, 0)}},
+    glass: {ax: [.9348, .3551],                            // the Louvre's pyramid, and the three small ones north, east and south of it
+      top: (a, b) => {
+        const m = Math.max(Math.abs(a), Math.abs(b));
+        if (m < 18.5) return 22 * (1 - m / 18.5) + 1.5;
+        for (const [ca, cb] of [[45.9, 0], [0, 46.2], [0, -46.2]]) if (Math.abs(a - ca) + Math.abs(b - cb) < 6.5) return 6;
+        return -1e9;
+      }},
     church: {ax: [.905, .426],                             // Notre-Dame: one level clear of the towers, and the spire's cone above it
       top: (a, b) => a > -68 && a < 73 && Math.abs(b) < 28 ? Math.max(72, 100 - 2.8 * Math.hypot(a - 6, b)) : -1e9}
   };
@@ -396,7 +403,7 @@
     if (town && !town.shown) town.shown = engine.image('cityMap', 3, town.map, true) && engine.image('cityTop', 11, town.top, false) && (!town.land || engine.image('cityLand', 12, town.land, true)) ? 1 : -1;
     const on = town && town.shown > 0, site = t => on && t && t.base !== undefined ? [t.x - ox, t.z - oz, t.base, 1] : NOCITY;
     const shared = {originK, macro: [atlas.x - ox, atlas.z - oz, 1 / (ATLAS * TEXEL)], city: on ? [town.x - ox, town.z - oz, town.perMetre, town.land ? 1 : 0] : NOCITY,
-      cityLook: on ? town.look || 0 : 0, eiffelSite: site(on && town.tower), arcSite: site(on && town.arch), notreSite: site(on && town.church)};
+      cityLook: on ? town.look || 0 : 0, eiffelSite: site(on && town.tower), arcSite: site(on && town.arch), notreSite: site(on && town.church), glassSite: site(on && town.glass)};
     engine.probe(LOOK, 9, {...shared, probe: flag[1], probeP: [rider[0], rider[2], Math.sin(fly.heading), Math.cos(fly.heading)],
       probeK: -fly.turn * TURN / (2 * fly.speed), probeC: [eye[0], eye[2]]}, onProbe);
     engine.draw({eye, target, up, zoom: 1.9 - .34 * fly.boost, origin: [ox, oz], mover: {pos: rider, rot: riderRot}, shutter: .3 + .45 * fly.boost},

@@ -165,7 +165,7 @@ const World = (() => {
     cover = {w: top.width, h: top.height, data: bytes(top), per: perMetre / 4, green: land && {w: land.width, h: land.height, data: bytes(land), per: perMetre / 2}};
     names.city = m.name;
     const mark = at => at && spot(at[1], at[0]);   // where a monument stands that the shader builds itself
-    city = {x: corner.x, z: corner.z, perMetre, map, top, land, look: m.look || 0, tower: mark(m.tower), arch: mark(m.arch), church: mark(m.church)};
+    city = {x: corner.x, z: corner.z, perMetre, map, top, land, look: m.look || 0, tower: mark(m.tower), arch: mark(m.arch), church: mark(m.church), glass: mark(m.glass)};
     stamp++;
   }).catch(() => {});
   // Inside the survey nothing is invented: no formula town, farms or dunes, and level ground under the streets.

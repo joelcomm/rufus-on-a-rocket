@@ -21,6 +21,7 @@ uniform sampler2D cityMap,cityTop; // a surveyed city, where the world has one: 
 uniform vec4 city;               // its north-west corner (xz; z runs south), texels per metre (0: no city), and 1 where it has a land map
 uniform sampler2D cityLand;      // that map: the water's edge and the tree cover
 uniform float cityLook;          // the city's look (1: pale stone under zinc roofs)
+uniform vec4 glassSite;          // the Louvre's glass pyramid, likewise
 uniform vec4 arcSite,notreSite;   // the Arc de Triomphe and Notre-Dame, likewise: the middle of each (xz), the height of the ground there, 1
 uniform vec4 eiffelSite;         // the Eiffel Tower, where the city has it: the middle of its base (xz), the height of the ground there, 1 (the game keeps the rocket clear of it: see underTower in game.js)
 uniform vec4 weather;            // night, cloud cover, haze density, ground mist
@@ -91,7 +92,7 @@ vec2 cityGround(vec2 cu){vec2 c=textureLod(cityLand,cu/vec2(textureSize(cityMap,
 float shore(float h);
 // Mapped water lies in a channel between quay walls, DEEP under the streets. wd: metres to the water's edge.
 const float DEEP=7.;
-float cityChannel(vec2 l,out float wd){vec2 cu=cityAt(l);wd=99.;if(city.w<=0.||!cityHas(cu))return 0.;wd=cityGround(cu).x;return DEEP*smoothstep(1.2,-1.2,wd);}
+float cityChannel(vec2 l,out float wd){vec2 cu=cityAt(l);wd=99.;if(city.w<=0.||!cityHas(cu))return 0.;wd=cityGround(cu).x;return wd>1.2?0.:DEEP*textureLod(cityLand,cu/vec2(textureSize(cityMap,0)),0.).b*smoothstep(1.2,-1.2,wd);} // rivers and canals only: basins and ponds lie level with the ground
 // The top of a building s metres in from its wall (s is negative indoors). The survey gives the height of the eaves;
 // in a city of mansards the roof climbs steeply from them for a floor and a half, then eases up to its ridge.
 const float MANSARD=5.6;
@@ -146,6 +147,20 @@ float arc(vec3 q){
  float out_=q.y>37.&&q.y<39.2?.9:q.y>47.6?.5:q.y<3.?.4:0.; // the cornice, the crown of the attic and the plinth stand proud
  vec2 dd=vec2(a.x-22.5,a.z-11.)-out_;
  return max(max(length(max(dd,0.))+min(max(dd.x,dd.y),0.),q.y-49.6),-min(vault(q.xy,7.31,21.88),vault(q.zy,4.22,14.46)));}
+
+// ---------------------------------------------------------------- the Louvre's pyramids
+// The glass pyramid of the Cour Napoleon, 35.4 m square and 21.6 m high, and the three small ones that stand
+// north, east and south of it, turned a quarter. q: x east along the palace's axis, z across it.
+const vec2 PYX=vec2(.9348,.3551);
+vec3 pyrAt(vec3 p){vec2 d=p.xz-glassSite.xy;return vec3(dot(d,PYX),p.y-glassSite.z,dot(d,vec2(-PYX.y,PYX.x)));}
+bool inPalace(vec2 l){vec2 d=l-glassSite.xy;float a=dot(d,PYX),b=dot(d,vec2(-PYX.y,PYX.x));return glassSite.w>0.&&a>-520.&&a<330.&&b>-172.&&b<185.;} // the Louvre's own walls
+float pyr(vec3 q){
+ vec3 a=abs(q);float far=max(max(a.x,a.z)-53.,max(q.y-22.,-1.-q.y));
+ if(far>2.)return far;
+ float d=(max(a.x,a.z)*21.64+q.y*17.71-383.24)/27.96;
+ vec2 s=a.x>a.z?vec2(q.x>0.?a.x-45.9:99.,a.z):vec2(a.z-46.2,a.x);
+ d=min(d,((abs(s.x)+abs(s.y))*3.465+q.y*4.-19.6)/6.325);
+ return max(d,-q.y);}
 
 // ---------------------------------------------------------------- Notre-Dame
 // 135 m from the west front to the apse: two towers of 69 m, the nave and choir under a lead roof whose ridge
@@ -357,6 +372,7 @@ float advance(vec3 p,vec3 rd,float t,out int kind){
  if(eiffelSite.w>0.){float de=eiffel(eiffelAt(p));if(de<tol){kind=3;return de;}dc=min(dc,de);clearance=min(clearance,de);}
  if(arcSite.w>0.){float de=arc(arcAt(p));if(de<tol){kind=5;return de;}dc=min(dc,de);clearance=min(clearance,de);}
  if(notreSite.w>0.){float de=notre(notreAt(p));if(de<tol){kind=6;return de;}dc=min(dc,de);clearance=min(clearance,de);}
+ if(glassSite.w>0.){float de=pyr(pyrAt(p));if(de<tol){kind=7;return de;}dc=min(dc,de);clearance=min(clearance,de);}
  float cv=0.,wd=99.;if(city.w>0.&&top<16.)cv=cityChannel(l,wd); // near mapped water: its channel, and the bridges over it
  if(wd<4.)zone=max(zone,3.);
  if(fo>4.&&top>zone+1.&&top>need)return min((top-zone)/k,dc);
@@ -734,7 +750,7 @@ vec3 shadeCity(vec3 p,vec3 rd,float t){
  float roof=cityRoof(cu),s=cityWall(cu),y=p.y-max(shore(mA(l).r),0.),H=roof-p.y+y,yy=roof-p.y,night=weather.x,n1=wn(l,4096),far=smoothstep(350.,1000.,t);
  vec4 r=hash4(ivec2(int(roof*2.),int(roof*14.)+3)+ivec2(floor(la/192.))); // one roof height is one building, near enough
  vec3 n=vec3(0,1,0),c,glass=vec3(0),emit=vec3(0);float win=0.,k=r.y;
- bool house=H<13.5,tower=H>48.,stone=cityLook>.5&&!tower;
+ bool house=H<13.5,tower=H>48.,stone=cityLook>.5&&!tower,palace=stone&&inPalace(l);
  vec2 e=vec2(.4,0.),gr=vec2(cityWall(cu+e)-cityWall(cu-e),cityWall(cu+e.yx)-cityWall(cu-e.yx));
  bool edge=dot(gr,gr)>1e-6;vec2 gn=edge?normalize(gr):vec2(0);
  if(cityLid(cu,s)-p.y>.2+.002*t){
@@ -744,6 +760,7 @@ vec3 shadeCity(vec3 p,vec3 rd,float t){
   float along=dot(la,vec2(-n.z,n.x)),style=r.w;
   if(stone)house=false;
   bool curtain=tower?style<.55:stone?style<.05:!house&&style<.15,shop=stone&&!curtain&&H>12.&&y<3.9;
+  if(palace){curtain=false;shop=false;}
   if(curtain)stone=false;
   vec2 wc=house?vec2(along/2.4,-yy/3.):curtain?vec2(along/1.6,-yy/3.7):stone?vec2(along/2.3,-yy/3.1):vec2(along/2.6,-yy/3.4),wi=floor(wc),wf=wc-wi;
   win=curtain?smoothstep(.03,.06,wf.x)*smoothstep(.97,.94,wf.x)*smoothstep(.3,.33,wf.y)*smoothstep(.985,.96,wf.y)
@@ -758,7 +775,13 @@ vec3 shadeCity(vec3 p,vec3 rd,float t){
   if(stone){ // cut limestone, cream to buff: iron balconies along the second floor and under the eaves, a cornice, shops at street level
    c=mix(vec3(.43,.34,.21),vec3(.58,.5,.36),k)*(1.+.12*smoothstep(.55,.2,yy));
    float rail=max(smoothstep(.28,.12,abs(yy-3.3)),smoothstep(.28,.12,abs(y-7.4)))*step(14.,H)*step(4.2,y);
-   c=mix(c,vec3(.045,.045,.05),rail*(1.-.7*far));
+   c=mix(c,vec3(.045,.045,.05),rail*(palace?0.:1.-.7*far));
+   if(palace){ // the Louvre: an arcade along the ground, pilasters between the bays, carving under the eaves
+    c=mix(vec3(.46,.38,.25),vec3(.53,.45,.3),k)*(1.+.12*smoothstep(.55,.2,yy));
+    float bay=fract(along/4.6)-.5,arch=y<3.6?step(abs(bay),.25):step(length(vec2(bay*4.6,y-3.6)),1.15);
+    if(y<5.6){c=mix(c,vec3(.13,.11,.085),arch*step(.3,y)*(1.-.6*far));win=0.;}
+    else c*=1.-.2*smoothstep(.43,.47,abs(bay))*(1.-far);
+    if(yy<2.4&&yy>.5)c*=.72+.56*n3(vec3(along*1.4,y*1.4,3.));}
    if(shop){vec2 sc=vec2(along/3.2,y);float si=floor(along/6.4),hue=hash(ivec2(int(si),7)+ivec2(r.zw*4096.)); // an awning over each shop window
     vec3 aw=hue<.2?vec3(.07,.17,.11):hue<.4?vec3(.3,.05,.06):hue<.55?vec3(.06,.08,.18):hue<.7?vec3(.08,.08,.085):hue<.85?vec3(.5,.42,.3):vec3(.6,.33,.08);
     float fx=fract(sc.x);
@@ -774,7 +797,7 @@ vec3 shadeCity(vec3 p,vec3 rd,float t){
  }else if(cityLook>.5){ // zinc, standing-seamed: dormers in the steep of the mansard, brick chimney stacks and their pots along the top
   bool steep=s>-2.5;float sl=steep?1.8:.12,along=dot(la,vec2(-gn.y,gn.x)),up=p.y-roof;
   n=normalize(vec3(gn.x*sl,1.,gn.y*sl));
-  c=mix(vec3(.115,.13,.155),vec3(.17,.185,.21),k)*(.9+.2*n1)*(1.-.22*smoothstep(.4,.5,abs(fract(along/.8)-.5))*(1.-smoothstep(60.,260.,t)));
+  c=(inPalace(l)?vec3(.075,.085,.105):mix(vec3(.115,.13,.155),vec3(.17,.185,.21),k))*(.9+.2*n1)*(1.-.22*smoothstep(.4,.5,abs(fract(along/.8)-.5))*(1.-smoothstep(60.,260.,t))); // slate on the Louvre
   if(tower)c=vec3(.3,.3,.31)*(.8+.4*n1);
   else if(steep&&edge){float fx=fract(along/2.3),dm=smoothstep(.2,.16,abs(fx-.5))*smoothstep(.9,1.1,up)*smoothstep(3.,2.8,up);
    float on=step(hash(ivec2(int(floor(along/2.3)),91)+ivec2(r.zw*8192.)),.3*night);
@@ -911,7 +934,21 @@ vec3 shadeNotre(vec3 p,vec3 rd,float t){
  if(glass>0.){c=mix(c,tint*.25,.85);lamp=.2;}
  float ndl=max(dot(n,sun),0.),sh=ndl>0.?shadow(p+n*(.15+.003*t),sun,t):0.;
  return c*(sunColor*ndl*sh*cloudShade(p)+skyLight(n)+night*lamp*vec3(1.,.82,.58))+glass*night*tint*1.6;}
+// The Louvre's pyramids: clear glass in a lattice of steel. By day the sky stands in it; after dark it is lit from within.
+vec3 shadeGlass(vec3 p,vec3 rd,float t){
+ vec3 q=pyrAt(p),a=abs(q),g;float u,s,cells;
+ if(max(a.x,a.z)<19.){bool fx=a.x>a.z;g=fx?vec3(sign(q.x)*.7739,.6333,0.):vec3(0.,.6333,sign(q.z)*.7739);u=(fx?q.z:q.x)/17.71;s=q.y/21.64;cells=9.;}
+ else{vec2 w=q.xz-(a.x>a.z?vec2(sign(q.x)*45.9,0.):vec2(0.,sign(q.z)*46.2));g=vec3(sign(w.x)*.5478,.6325,sign(w.y)*.5478);u=(abs(w.x)-abs(w.y))*.17678;s=q.y/4.9;cells=2.;}
+ vec3 n=normalize(vec3(PYX.x*g.x-PYX.y*g.z,g.y,PYX.y*g.x+PYX.x*g.z));
+ vec2 lat=vec2(u+s,s-u)*cells,ld=abs(fract(lat+.5)-.5);float w=.03+.0006*t,frame=1.-smoothstep(w,1.9*w,min(min(ld.x,ld.y),s*cells+.02));
+ float night=weather.x,pane=hash(ivec2(floor(lat))+ivec2(3,11)),ndl=max(dot(n,sun),0.);
+ vec3 rf=reflect(rd,n);float fres=.1+.9*pow(1.-max(dot(-rd,n),0.),4.);
+ vec3 glass=mix(vec3(.022,.03,.034)*(.7+.6*pane),sky(rf,1.,true)*vec3(.82,.93,1.),clamp(fres+.22,0.,1.))+sunColor*1.2*pow(max(dot(rf,sun),0.),260.);
+ glass+=night*vec3(1.,.7,.36)*(.45+.35*pane)*(.55+.45*smoothstep(1.,0.,s));
+ vec3 steel=vec3(.17,.18,.19)*(sunColor*ndl*cloudShade(p)+skyLight(n))+night*vec3(.05,.035,.02);
+ return mix(glass,steel,frame);}
 vec3 shadeHit(vec3 ro,vec3 rd,vec2 h,float lod){vec3 p=ro+rd*h.x;
+ if(h.y>6.5)return shadeGlass(p,rd,h.x+lod);
  if(h.y>5.5)return shadeNotre(p,rd,h.x+lod);
  if(h.y>4.5)return shadeArc(p,rd,h.x+lod);
  if(h.y>3.5)return shadeBridge(p,rd,h.x+lod);

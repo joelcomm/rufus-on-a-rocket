@@ -16,6 +16,7 @@
 //   G  how much of the cell is open ground (neither building nor street)
 // land image, 8 m to a texel:
 //   R  distance to the water's edge, negative on the water: (R - 128) / 2 metres     G  tree cover
+//   B  255 on and beside a river or canal (which the game sinks below its quays), 0 by basins, ponds and lakes
 const fs = require('fs'), path = require('path');
 const [, , CITY, DATA, DEM, OUT] = process.argv;
 const R = 6378137, RAD = Math.PI / 180, CIRC = 2 * Math.PI * R, ZOOM = 11, N = 256 * 2 ** ZOOM;
@@ -42,7 +43,7 @@ const CITIES = {
     }},
   // Paris and its near suburbs, from IGN's BD TOPO (data.geopf.fr WFS, as GeoJSON pages): b_* batiment
   // ("hauteur"), r_* troncon_de_route ("largeur_de_chaussee"), w_* surface_hydrographique, g_* zone_de_vegetation.
-  paris: {name: 'Paris', west: 2.225, south: 48.812, width: 3584, height: 2592, lat: 48.86, look: 1, tower: [2.294502, 48.858255], arch: [2.2950437, 48.8737717], church: [2.3499087, 48.8530122],
+  paris: {name: 'Paris', west: 2.225, south: 48.812, width: 3584, height: 2592, lat: 48.86, look: 1, tower: [2.294502, 48.858255], arch: [2.2950437, 48.8737717], church: [2.3499087, 48.8530122], glass: [2.3358573, 48.8610104],
     read(add) {
       for (const page of files(/^b_\d+\.json$/)) for (const {geometry, properties: p} of page.features) {
         if (/projet|construction|ruine/i.test(p.etat_de_l_objet || '')) continue;
@@ -50,14 +51,14 @@ const CITIES = {
         // the Eiffel Tower, the Arc de Triomphe and Notre-Dame are surveyed as plain blocks: they are left out, and
         // the shader builds each of them itself where "tower", "arch" and "church" say they stand
         const near = (lon, lat, km) => polys.length && Math.hypot((polys[0][0][0][0] - lon) * 73.2, (polys[0][0][0][1] - lat) * 111.2) < km;
-        if (p.nature === 'Tour, donjon' && near(2.2945, 48.8583, .25) || p.nature === 'Arc de triomphe' && near(2.2950, 48.8738, .1) || p.nature === 'Eglise' && near(2.3499, 48.8530, .13)) continue;
+        if (p.nature === 'Tour, donjon' && near(2.2945, 48.8583, .25) || p.nature === 'Arc de triomphe' && near(2.2950, 48.8738, .1) || p.nature === 'Eglise' && near(2.3499, 48.8530, .13) || near(2.33586, 48.86101, .07) && !(Number(p.hauteur) > 3)) continue;   // the last: the Louvre's pyramids
         add.building(polys, p.hauteur > 0 ? p.hauteur : p.nombre_d_etages > 0 ? 3 * p.nombre_d_etages : 10);
       }
       for (const page of files(/^r_\d+\.json$/)) for (const {geometry, properties: p} of page.features) {
         if (Number(p.position_par_rapport_au_sol) < 0 || /Sentier|Escalier|Chemin/.test(p.nature)) continue;   // tunnels and footpaths
         add.street(parts(geometry, 'LineString'), Math.max((p.largeur_de_chaussee || 0) / 2, p.nature === 'Type autoroutier' ? 5 : 3));
       }
-      for (const page of files(/^w_\d+\.json$/)) for (const {geometry, properties: p} of page.features) if (!(Number(p.position_par_rapport_au_sol) < 0)) add.water(parts(geometry, 'Polygon'));
+      for (const page of files(/^w_\d+\.json$/)) for (const {geometry, properties: p} of page.features) if (!(Number(p.position_par_rapport_au_sol) < 0)) add.water(parts(geometry, 'Polygon'), /Ecoulement|Canal/.test(p.nature));
       for (const page of files(/^g_\d+\.json$/)) for (const {geometry} of page.features) add.green(parts(geometry, 'Polygon'));
     }}
 };
@@ -88,7 +89,7 @@ const shore = h => h > 0 ? h * h / (h + 5) : -h * h / (5 - h);
 const ground = (lon, lat) => { const h = smooth(lon, lat); return Math.max(shore(h > .5 ? Math.max(h, .6) : Math.min(h, -5)), 0); };
 
 // ---- what the city is made of
-const buildings = [], streets = [], water = [], green = [];
+const buildings = [], streets = [], water = [], green = [], rivers = new Set();
 const project = polys => polys.map(poly => poly.map(ring => { const a = new Float64Array(ring.length * 2); ring.forEach((c, i) => { a[2 * i] = px(c[0]); a[2 * i + 1] = pz(c[1]); }); return a; })).flat();
 const flat = (list, polys) => { const rings = project(polys); if (rings.length) list.push(rings); };
 place.read({
@@ -101,7 +102,7 @@ place.read({
     buildings.push({rings, minx, maxx, minz, maxz, roof: ground(lon / n, lat / n) + Math.max(height, 2.5)});
   },
   street(lines, half) { for (const line of lines) streets.push({line, half}); },
-  water(polys) { flat(water, polys); },
+  water(polys, deep) { const n = water.length; flat(water, polys); if (deep) for (let i = n; i < water.length; i++) rivers.add(water[i]); },   // deep: a river or canal
   green(polys) { flat(green, polys); }
 });
 console.log(buildings.length, 'buildings');
@@ -224,29 +225,30 @@ fs.writeFileSync(path.join(OUT, 'city.rgb'), city);
 fs.writeFileSync(path.join(OUT, 'top.rgb'), top);
 const meta = {name: place.name, west: WEST, south: SOUTH, scale: KB, metres: MPP, width: W, height: H, map: 'map.webp', top: 'top.png'};
 if (water.length || green.length) {   // the water's edge and the tree cover, at half the resolution
-  const wet = new Uint8Array(W * H), leafy = new Uint8Array(W * H);
-  for (const rings of water) fill(rings, k => { wet[k] = 1; });
+  const wet = new Uint8Array(W * H), leafy = new Uint8Array(W * H), deep = new Uint8Array(W * H);
+  for (const rings of water) { const river = rivers.has(rings); fill(rings, k => { wet[k] = 1; if (river) deep[k] = 1; }); }
   for (const rings of green) fill(rings, k => { leafy[k] = 1; });
   // distance in texels from each texel to the nearest one that is (or is not) water, by two sweeps
-  const sweep = inside => {
+  const sweep = (inside, mask = wet) => {
     const d = new Float32Array(W * H);
-    for (let k = 0; k < W * H; k++) d[k] = wet[k] === inside ? 0 : 1e9;
+    for (let k = 0; k < W * H; k++) d[k] = mask[k] === inside ? 0 : 1e9;
     const pass = (k, o, w) => { const v = d[k + o] + w; if (v < d[k]) d[k] = v; };
     for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) { const k = j * W + i; if (i) pass(k, -1, 1); if (j) { pass(k, -W, 1); if (i) pass(k, -W - 1, 1.414); if (i < W - 1) pass(k, -W + 1, 1.414); } }
     for (let j = H - 1; j >= 0; j--) for (let i = W - 1; i >= 0; i--) { const k = j * W + i; if (i < W - 1) pass(k, 1, 1); if (j < H - 1) { pass(k, W, 1); if (i < W - 1) pass(k, W + 1, 1.414); if (i) pass(k, W - 1, 1.414); } }
     return d;
   };
-  const toWater = sweep(1), toLand = sweep(0), LW = W / 2, LH = H / 2, land = Buffer.alloc(LW * LH * 3);
+  const toWater = sweep(1), toLand = sweep(0), toRiver = sweep(1, deep), LW = W / 2, LH = H / 2, land = Buffer.alloc(LW * LH * 3);
   for (let j = 0; j < LH; j++) for (let i = 0; i < LW; i++) {
     let sd = 0, cover = 0;
     for (const k of [2 * j * W + 2 * i, 2 * j * W + 2 * i + 1, (2 * j + 1) * W + 2 * i, (2 * j + 1) * W + 2 * i + 1]) { sd += (wet[k] ? .5 - toLand[k] : toWater[k] - .5) * MPP / 4; cover += leafy[k] / 4; }
     land[3 * (j * LW + i)] = Math.min(255, Math.max(0, Math.round(sd * 2) + 128));
     land[3 * (j * LW + i) + 1] = Math.round(cover * 255);
+    land[3 * (j * LW + i) + 2] = Math.round(255 * Math.min(1, Math.max(0, 1 - (toRiver[2 * j * W + 2 * i] * MPP - 10) / 16)));
   }
   fs.writeFileSync(path.join(OUT, 'land.rgb'), land);
   meta.land = 'land.png';
 }
 if (place.look) meta.look = place.look;
-for (const mark of ['tower', 'arch', 'church']) if (place[mark]) meta[mark] = place[mark];
+for (const mark of ['tower', 'arch', 'church', 'glass']) if (place[mark]) meta[mark] = place[mark];
 fs.writeFileSync(path.join(OUT, 'city.json'), JSON.stringify(meta));
 console.log('indoors', (100 * indoor / (W * H)).toFixed(1) + '% of the map · tallest roof', tallest, 'm above the sea');
