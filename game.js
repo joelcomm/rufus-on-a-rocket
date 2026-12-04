@@ -42,7 +42,7 @@
   }
 
   const start = World.start || World.find(params.get('biome') || 'countryside') || {x: 0, z: 0};   // a world may name its own starting point
-  const fly = {x: start.x, z: start.z, y: Number(params.get('alt')) || start.alt || 150, heading: start.heading === undefined ? .6 : start.heading, turn: 0, climb: 0, vy: 0, floor: -1e9, under: -1e9,
+  const fly = {x: start.x, z: start.z, y: Number(params.get('alt')) || start.alt || 150, heading: start.heading === undefined ? .6 : start.heading, turn: 0, climb: 0, vy: 0, floor: -1e9, want: -1e9, under: -1e9,
     speed: SPEED, boost: 0};
   const cam = {first: false, yaw: 0, pitch: .2, dist: 5.5, heading: fly.heading, lookYaw: 0, lookPitch: 0, ground: -1e9};
   const keys = new Set(), here = {}, force = {};   // force: RocketPup.force.cloud = .9 (or .storm, .mist) overrides the weather, for a look at it
@@ -131,10 +131,10 @@
     let floor = -1e9, under = -1e9;
     for (let j = 0; j < 8; j++) for (let i = 0; i < LOOK; i++) {
       const h = height((j * LOOK + i) * 4);
-      floor = Math.max(floor, h + CLEARANCE - .9 * Math.max(AHEAD[i] - 5 * fly.speed / SPEED, 0));   // rise early enough to clear what is coming; the answer is a frame or two old
+      floor = Math.max(floor, h + CLEARANCE - .9 * SPEED / fly.speed * Math.max(AHEAD[Math.max(i - 1, 0)] - 5 * fly.speed / SPEED, 0));   // rise early enough to clear what is coming, and earlier under boost so the climb is no steeper (a wall may begin just past the sample before); the answer is a frame or two old
       if (i < 3) under = Math.max(under, h);
     }
-    fly.floor = floor; fly.under = under; cam.ground = height(8 * LOOK * 4);
+    fly.want = floor; fly.under = under; cam.ground = height(8 * LOOK * 4);
   }
 
   // Towers are too tall to dodge at the last moment, so over a dense city the floor follows most of
@@ -276,6 +276,9 @@
     fly.heading -= fly.turn * TURN * dt;
     const before = fly.y;
     fly.y += fly.climb * dt;
+    // The samples ahead are metres apart, so a wall's answer climbs in steps as it nears. The floor itself
+    // rises steadily, a little faster than the slope the steps follow and never far behind them.
+    fly.floor = fly.want < fly.floor ? fly.want : Math.max(fly.floor + Math.min(fly.want - fly.floor, fly.speed * dt), fly.want - 12);
     const floor = Math.max(fly.floor, skyline());
     if (fly.y < floor) { fly.y += (floor - fly.y) * ease(25, dt); fly.climb = Math.max(fly.climb, 0); }
     fly.y = Math.max(Math.min(fly.y, CEILING), fly.under + 2.5);
@@ -313,8 +316,6 @@
       eye[1] = Math.max(eye[1], cam.ground + 1.5, 1);
     }
 
-    const rumble = .004 * fly.boost * (cam.first ? 1 : cam.dist);        // the engine shakes the view a little
-    target = target.map((v, i) => v + rumble * (L[i] * Math.sin(time * 71) + U[i] * Math.sin(time * 93 + 1)));
 
     bakeAtlas(4);
     World.sample(fly.x, fly.z, here);
@@ -333,8 +334,10 @@
     flock[2] = .1 + .8 * (1 - sstep(-.02, .03, here.s));                 // gulls over the sea
     const past = [Math.sin(fly.heading) * fly.speed, fly.vy, Math.cos(fly.heading) * fly.speed].map((v, i) => (wafted[i] - v) * .0125);   // a speck's travel past the camera in most of a frame, so its streaks join up from one frame to the next
     const town = World.city;                                               // a surveyed city, once its maps have arrived
-    if (town && !town.shown) town.shown = engine.image('cityMap', 3, town.map, true) && engine.image('cityTop', 11, town.top, false) ? 1 : -1;
-    const shared = {originK, macro: [atlas.x - ox, atlas.z - oz, 1 / (ATLAS * TEXEL)], city: town && town.shown > 0 ? [town.x - ox, town.z - oz, town.perMetre, 0] : NOCITY};
+    if (town && !town.shown) town.shown = engine.image('cityMap', 3, town.map, true) && engine.image('cityTop', 11, town.top, false) && (!town.land || engine.image('cityLand', 12, town.land, true)) ? 1 : -1;
+    const on = town && town.shown > 0, iron = on && town.iron;
+    const shared = {originK, macro: [atlas.x - ox, atlas.z - oz, 1 / (ATLAS * TEXEL)], city: on ? [town.x - ox, town.z - oz, town.perMetre, town.land ? 1 : 0] : NOCITY,
+      cityMore: on ? [iron ? iron.x - ox : 0, iron ? iron.z - oz : 0, iron ? iron.r : 0, town.look || 0] : NOCITY};
     engine.probe(LOOK, 9, {...shared, probe: flag[1], probeP: [rider[0], rider[2], Math.sin(fly.heading), Math.cos(fly.heading)],
       probeK: -fly.turn * TURN / (2 * fly.speed), probeC: [eye[0], eye[2]]}, onProbe);
     engine.draw({eye, target, up, zoom: 1.9 - .34 * fly.boost, origin: [ox, oz], mover: {pos: rider, rot: riderRot}, shutter: .3 + .45 * fly.boost},
@@ -360,7 +363,7 @@
   // Console handle for exploring: RocketPup.go('city'), RocketPup.time(.7), RocketPup.fly.y = 300
   window.RocketPup = {
     fly, cam, specks, force, strike, stormAt, face, get sound() { return sound; }, biomes: Object.keys(World.names),
-    go(biome) { const p = World.find(biome, fly.x, fly.z); if (p) { fly.x = p.x; fly.z = p.z; fly.floor = fly.under = -1e9; } return p; },
+    go(biome) { const p = World.find(biome, fly.x, fly.z); if (p) { fly.x = p.x; fly.z = p.z; fly.floor = fly.want = fly.under = -1e9; } return p; },
     time(t) { if (t !== undefined) tod = t; return tod; },
     pause(on = !paused) { paused = on; if (sound) sound.ctx[on ? 'suspend' : 'resume'](); return paused; },
     // Advance n frames by hand and report the average GPU milliseconds per frame; adapt lets the resolution governor run.

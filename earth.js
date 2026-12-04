@@ -4,8 +4,9 @@
 // latitude, so the land has the right shape but not the real land cover. The planet is a miniature:
 // one metre of the game is MINI real metres in every direction, which keeps slopes true, fits the
 // highest ranges under the flight ceiling and makes a continent crossable in an evening.
-// One place is the exception: San Francisco is flown at full size, with every building and street
-// where the city's own survey puts it (tools/bake-city.js bakes the survey into the maps in sf/).
+// Two places are the exception: San Francisco and Paris are flown at full size, with every building and
+// street where the survey puts it (tools/bake-city.js bakes the surveys into the maps in sf/ and paris/).
+// Those two are on the page's menu; the miniature places are still reached by their addresses (?at=alps).
 // It offers the same interface as world.js; index.html loads one or the other.
 const World = (() => {
   const params = new URLSearchParams(location.search);
@@ -36,7 +37,11 @@ const World = (() => {
     rio: {name: 'Rio de Janeiro', lat: -23.06, lon: -43.15, heading: 0},
     fjords: {name: 'Norwegian Fjords', lat: 61.05, lon: 5.2, heading: 1.4},
     bay: {name: 'San Francisco Bay', lat: 37.80, lon: -122.62, heading: 1.57},
-    sf: {name: 'San Francisco · full size', lat: 37.806, lon: -122.378, heading: 4.0, mini: 1, city: 'sf'}   // mini: real metres to the game's metre · city: the folder of a surveyed city
+    // mini: real metres to the game's metre · city: the folder of a surveyed city · credit: whose survey it is
+    sf: {name: 'San Francisco', lat: 37.806, lon: -122.378, heading: 4.0, mini: 1, city: 'sf',
+      credit: 'buildings and streets: <a href="https://data.sf.gov/" target="_blank" rel="noopener">DataSF</a> (City and County of San Francisco)'},
+    paris: {name: 'Paris', lat: 48.8530, lon: 2.2760, heading: 1.15, mini: 1, city: 'paris',
+      credit: 'buildings, streets, water and trees: <a href="https://geoservices.ign.fr/bdtopo" target="_blank" rel="noopener">BD TOPO®</a> (IGN)'}
   };
   const chosen = params.get('at') in PLACES ? params.get('at') : 'alps';
   const place = params.has('lat') && params.has('lon')
@@ -152,13 +157,13 @@ const World = (() => {
   let city = null, cover = null;
   const picture = src => fetch(src).then(r => r.ok ? r.blob() : Promise.reject(new Error(src))).then(b => createImageBitmap(b, {colorSpaceConversion: 'none', premultiplyAlpha: 'none'}));
   const surveyed = !place.city ? Promise.resolve() : fetch(place.city + '/city.json').then(r => r.json()).then(async m => {
-    const [map, top] = await Promise.all([picture(place.city + '/' + m.map), picture(place.city + '/' + m.top)]);
+    const [map, top, land] = await Promise.all([picture(place.city + '/' + m.map), picture(place.city + '/' + m.top), m.land ? picture(place.city + '/' + m.land) : null]);
     const corner = spot(m.south, m.west), perMetre = MINI * m.scale / K / m.metres;     // the pictures' scale is true at their own latitude
-    const read = Object.assign(document.createElement('canvas'), {width: top.width, height: top.height}).getContext('2d');
-    read.drawImage(top, 0, 0);
-    cover = {w: top.width, h: top.height, data: read.getImageData(0, 0, top.width, top.height).data, per: perMetre / 4};
+    const bytes = image => { const c = Object.assign(document.createElement('canvas'), {width: image.width, height: image.height}).getContext('2d'); c.drawImage(image, 0, 0); return c.getImageData(0, 0, image.width, image.height).data; };
+    cover = {w: top.width, h: top.height, data: bytes(top), per: perMetre / 4, green: land && {w: land.width, h: land.height, data: bytes(land), per: perMetre / 2}};
     names.city = m.name;
-    city = {x: corner.x, z: corner.z, perMetre, map, top};
+    const iron = m.iron && {...spot(m.iron[1], m.iron[0]), r: m.iron[2]};   // a landmark built of girders
+    city = {x: corner.x, z: corner.z, perMetre, map, top, land, look: m.look || 0, iron};
     stamp++;
   }).catch(() => {});
   // Inside the survey nothing is invented: no formula town, farms or dunes, and level ground under the streets.
@@ -175,6 +180,15 @@ const World = (() => {
     }
     o.urban = o.farm = o.meadow = o.desert = 0;
     o.forest = land * (.1 + .75 * sstep(.5, .95, open / 25) * sstep(3, 9, o.h));
+    const g = cover.green;
+    if (g) {                                                               // where the survey maps the trees, they stand only there (the shader keeps them to the mapped ground)
+      let leafy = 0;
+      for (let j = -2; j <= 2; j++) for (let i = -2; i <= 2; i++) {
+        const cx = Math.floor((x - city.x) * g.per) + 2 * i, cz = Math.floor((z - city.z) * g.per) + 2 * j;
+        if (cx >= 0 && cz >= 0 && cx < g.w && cz < g.h) leafy += g.data[(cz * g.w + cx) * 4 + 1] / 255;
+      }
+      o.forest = land * .9 * sstep(0, .08, leafy / 25);
+    }
     o.T = Math.min(o.T, .655);                                             // few palms
     o.rug = land ? 0 : .003;
     o.city = built > 0;
@@ -272,16 +286,16 @@ const World = (() => {
   const header = document.querySelector('header');
   if (header) {
     document.title = 'Rufus on a Rocket · Earth';
-    header.querySelector('strong').textContent = 'RUFUS ON A ROCKET · EARTH';
+    header.querySelector('strong').textContent = 'RUFUS ON A ROCKET · ' + (place.city ? place.name.toUpperCase() : 'EARTH');
     const nav = document.createElement('nav');
-    nav.innerHTML = Object.entries(PLACES).map(([k, p]) => '<a href="?world=earth&at=' + k + '"' + (p === place ? ' aria-current="true"' : '') + '>' + p.name + '</a>').join('') + '<a href="./">Original world</a>';
+    nav.innerHTML = '<a href="./">Invented world</a>' + Object.entries(PLACES).filter(([, p]) => p.city).map(([k, p]) => '<a href="?world=earth&at=' + k + '"' + (p === place ? ' aria-current="true"' : '') + '>' + p.name + '</a>').join('');
     header.insertBefore(nav, header.lastElementChild);
     const where = document.createElement('small');
     where.id = 'where';
     document.querySelector('footer div').prepend(where);
     const credit = document.createElement('small');
     credit.className = 'credit';
-    credit.innerHTML = 'Prototype · ' + (place.city ? 'San Francisco at full size · buildings and streets: <a href="https://data.sf.gov/" target="_blank" rel="noopener">DataSF</a> (City and County of San Francisco)' : 'the planet at 1:' + MINI) + ' · elevation: <a href="https://registry.opendata.aws/terrain-tiles/" target="_blank" rel="noopener">Terrain Tiles</a> (Mapzen, AWS Open Data)';
+    credit.innerHTML = 'Prototype · ' + (place.city ? place.name + ' at full size · ' + place.credit : 'the planet at 1:' + MINI) + ' · elevation: <a href="https://registry.opendata.aws/terrain-tiles/" target="_blank" rel="noopener">Terrain Tiles</a> (Mapzen, AWS Open Data)';
     document.querySelector('footer p').append(document.createElement('br'), credit);
     setInterval(() => {
       const f = window.RocketPup && RocketPup.fly;

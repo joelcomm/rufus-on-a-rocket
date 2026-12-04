@@ -18,7 +18,9 @@ uniform sampler2D macroA,macroB,macroC; // A: elevation, ruggedness, urban (nega
                                         // C: metres to the nearest river, half its width, rainfall, mountains
 uniform vec3 macro;              // atlas centre (xz) and 1/extent
 uniform sampler2D cityMap,cityTop; // a surveyed city, where the world has one: walls, roofs and kerbs · the tallest roofs around
-uniform vec4 city;               // its south-west corner (xz) and texels per metre (0: no city)
+uniform vec4 city;               // its south-west corner (xz), texels per metre (0: no city), and 1 where it has a land map
+uniform sampler2D cityLand;      // that map: the water's edge and the tree cover
+uniform vec4 cityMore;           // an iron landmark (xz, radius) · the city's look (1: pale stone under zinc roofs)
 uniform vec4 weather;            // night, cloud cover, haze density, ground mist
 uniform vec3 bolt;               // lightning: where it strikes (xz) and a seed
 uniform float flash;             // how brightly it is lit, 0 when dark
@@ -82,9 +84,12 @@ float cityRoof(vec2 cu){vec2 c=floor(texelFetch(cityMap,ivec2(cu),0).gb*255.+.5)
 float cityKerb(vec2 cu){vec2 x=cu-.5,fl=floor(x),f=x-fl;ivec2 i=ivec2(fl);
  vec4 v=floor(vec4(texelFetch(cityMap,i,0).b,texelFetch(cityMap,i+ivec2(1,0),0).b,texelFetch(cityMap,i+ivec2(0,1),0).b,texelFetch(cityMap,i+ivec2(1,1),0).b)*255.+.5);
  v-=64.*floor(v/64.);return (mix(mix(v.x,v.y,f.x),mix(v.z,v.w,f.x),f.y)-32.)*.5;}
+vec2 cityGround(vec2 cu){vec2 c=textureLod(cityLand,cu/vec2(textureSize(cityMap,0)),0.).rg;return vec2((c.r*255.-128.)*.25,c.g);} // metres to the water's edge (negative on the water) · tree cover
 bool cityIn(vec3 p){vec2 cu=cityAt(p.xz);return cityHas(cu)&&cityWall(cu)<0.&&p.y<cityRoof(cu);}
 // Nothing grows or stands in a building or a street. room: how far the nearest wall is.
-bool cityBars(vec2 l,out float room){vec2 cu=cityAt(l);room=1e9;if(!cityHas(cu))return false;room=cityWall(cu);return room<1.8||cityKerb(cu)<.5;}
+bool cityBars(vec2 l,out float room){vec2 cu=cityAt(l);room=1e9;if(!cityHas(cu))return false;room=cityWall(cu);
+ if(city.w>0.){vec2 gd=cityGround(cu);if(gd.x<2.||gd.y<.2)return true;} // where the trees are mapped, they stand only there
+ return room<1.8||cityKerb(cu)<.5;}
 // How far a ray may go before it could meet a building; hit is 2 on contact (the distance returned is
 // then how deep it is in). Buildings are upright prisms, so a ray above every roof within 128 m, or
 // within 16 m, is safe until it sinks to that height or leaves that neighbourhood.
@@ -477,6 +482,7 @@ vec3 shadeLand(vec3 p,vec3 rd,float t){
  float e=max(.12,.0011*t),fo=octsN(t);
  float g=terrain(l,A,des*smoothstep(NEAR,NEAR*.6,t),octs(t));
  vec2 cu=cityAt(l);bool town=cityHas(cu);float tall=town?texelFetch(cityTop,ivec2(cu*.25),0).b*510.:0.,built=step(.5,tall); // tall: the highest roof within 128 m of here in a surveyed city · built: there is one
+ vec2 gd=town&&city.w>0.?cityGround(cu):vec2(99.,1.);float cover=B.b*smoothstep(.1,.5,gd.y),deck=0.; // gd: metres to mapped water, mapped tree cover · deck: on a street or its pavement
  vec3 n,v=vec3(0.,p.y-g,0.);
  bool wood=treeAt(l,A,B,g,t,tr)&&v.y>.25;
  if(wood){v.xz=tr.q;wood=crown(v,tr)<.5;}
@@ -548,10 +554,11 @@ vec3 shadeLand(vec3 p,vec3 rd,float t){
   c=mix(c,uc,um);
   emit+=night*um*vec3(1.,.62,.28)*(.5*exp(-dot(k,k)/40.)+.1*exp(-ed*ed/9.))*(wood?.3:1.);}
  // trees: individual crowns nearby, a canopy colour far away
- c=mix(c,vec3(.04,.06,.025)*(.7+.6*n8),.75*smoothstep(.3,.9,B.b)*(1.-cold));
+ c=mix(c,vec3(.04,.06,.025)*(.7+.6*n8),.75*smoothstep(.3,.9,cover)*(1.-cold));
  float paved=0.;
  if(town){float kb=cityKerb(cu); // the surveyed city: its streets where they really run, pavements beside them and at the foot of the walls
-   paved=max(max(smoothstep(3.4,2.8,kb),smoothstep(2.2,1.2,cityWall(cu))),.85*smoothstep(22.,55.,tall-g))*(1.-sn); // among towers the open ground is plaza, not lawn
+   deck=smoothstep(3.4,2.8,kb);
+   paved=max(max(max(deck,smoothstep(7.,5.,gd.x)),smoothstep(2.2,1.2,cityWall(cu))),.85*smoothstep(22.,55.,tall-g))*(1.-sn); // among towers the open ground is plaza, not lawn
    c=mix(c,vec3(.33,.32,.3)*(.85+.3*n1),paved);
    c=mix(c,vec3(.045,.045,.05)*(.8+.4*n1),smoothstep(.2,-.2,kb)*(1.-sn));
    emit+=night*vec3(1.,.62,.28)*.22*smoothstep(5.,-3.,kb)*(wood?.3:1.);
@@ -579,7 +586,7 @@ vec3 shadeLand(vec3 p,vec3 rd,float t){
   n=normalize(n+near*vec3(tilt.x,0.,tilt.y));
   emit+=sn*near*sunColor*3.*step(.996,hash(ivec2(floor(l*12.))+originK*49152))*pow(max(dot(reflect(rd,n),sun),0.),6.);} // snow crystals catch the sun
  vec3 canopy=mix(mix(vec3(.045,.11,.03),vec3(.022,.065,.03),smoothstep(.45,.35,T))*(.6+.8*n8),vec3(.8,.85,.93),.55*cold);
- c=mix(c,canopy,B.b*smoothstep(TREEFAR*.6,TREEFAR,t)*step(1.3,g)*step(g,600.)*(1.-paved));
+ c=mix(c,canopy,cover*smoothstep(TREEFAR*.6,TREEFAR,t)*step(1.3,g)*step(g,600.)*(1.-paved));
  float ndl=max(dot(n,sun),0.),sh=ndl>0.?shadow((wood||prop?p:vec3(l.x,g,l.y))+n*(.15+.004*t),sun,t)*riderShade(p):0.; // from the ground itself, not wherever the march stopped short
  float cs=cloudShade(p);if(sh>0.&&t<3000.&&abs(u)<.04&&A.r>3.)sh*=markShadow(p);
  vec3 lit=c*(sunColor*ndl*sh*cs+skyLight(n))+emit;
@@ -603,6 +610,13 @@ vec3 shadeLand(vec3 p,vec3 rd,float t){
     vec3 wc=mix(body,sky(rf,1.,true),fr)+sunColor*sh*cs*(2.5*pow(gl,300.)+.06*pow(gl,30.));
     wc=mix(wc,vec3(.72,.8,.88)*(sunColor*day+skyLight(vec3(0,1,0))),.85*cold);                         // frozen over where it snows
     lit=mix(lit,wc,wet);}}}
+ if(gd.x<.5&&!wood&&!prop){float wet=smoothstep(.5,-1.,gd.x)*(1.-deck); // a mapped river or lake: its bridges stay dry
+  if(wet>0.){
+   vec2 gr=(.1*noised((l-WIND*clock*1.2)/4.,originK*1024).yz+.07*noised(l-WIND*clock*1.8,originK*4096).yz)*mix(1.,.3,smoothstep(150.,1500.,t));
+   vec3 wv=normalize(vec3(-gr.x,1.,-gr.y)),rf=reflect(rd,wv);rf.y=abs(rf.y)+.02;rf=normalize(rf);
+   float fr=.03+.97*pow(1.-max(dot(-rd,wv),0.),5.),gl=max(dot(rf,sun),0.),day=max(sun.y,0.)*sh*cs;
+   vec3 body=mix(vec3(.13,.14,.09),vec3(.04,.075,.06),smoothstep(0.,-20.,gd.x))*(sunColor*day*.55+skyLight(vec3(0,1,0)));
+   lit=mix(lit,mix(body,sky(rf,1.,true),fr)+sunColor*sh*cs*(2.5*pow(gl,300.)+.06*pow(gl,30.)),wet);}}
  return lit;}
 
 // A surveyed building. The survey gives its walls and the height of its roof; the rest is dressed by
@@ -612,7 +626,7 @@ vec3 shadeCity(vec3 p,vec3 rd,float t){
  float roof=cityRoof(cu),s=cityWall(cu),y=p.y-max(shore(mA(l).r),0.),H=roof-p.y+y,yy=roof-p.y,night=weather.x,n1=wn(l,4096),far=smoothstep(350.,1000.,t);
  vec4 r=hash4(ivec2(int(roof*2.),int(roof*14.)+3)+ivec2(floor(la/192.))); // one roof height is one building, near enough
  vec3 n=vec3(0,1,0),c,glass=vec3(0),emit=vec3(0);float win=0.,k=r.y;
- bool house=H<13.5,tower=H>48.;
+ bool house=H<13.5,tower=H>48.,iron=length(l-cityMore.xy)<cityMore.z,stone=cityMore.w>.5&&!tower;
  if(yy>.2+.002*t){
   if(s>-1.3){vec2 e=vec2(.4,0.),gr=vec2(cityWall(cu+e)-cityWall(cu-e),cityWall(cu+e.yx)-cityWall(cu-e.yx));
    n=dot(gr,gr)>1e-6?normalize(vec3(gr.x,0.,gr.y)):normalize(vec3(-rd.x,0.,-rd.z));}
@@ -625,9 +639,11 @@ vec3 shadeCity(vec3 p,vec3 rd,float t){
    :smoothstep(.2,.26,wf.x)*smoothstep(.8,.74,wf.x)*smoothstep(.3,.36,wf.y)*smoothstep(.86,.8,wf.y);
   win*=step(.9,y);
   win=mix(win,curtain?.78:house?.2:.3,far);
+  if(stone)house=false;
   if(house)c=k<.22?vec3(.74,.72,.68):k<.4?vec3(.72,.64,.47):k<.52?vec3(.45,.53,.6):k<.62?vec3(.47,.55,.42):k<.72?vec3(.7,.45,.4):k<.82?vec3(.75,.62,.3):k<.92?vec3(.42,.42,.43):vec3(.3,.2,.14);
   else if(tower)c=vec3(.55,.53,.5)*(.7+.5*k);
   else c=style<.5?vec3(.5,.49,.46)*(.7+.6*k):style<.8?vec3(.42,.25,.17)*(.7+.5*k):vec3(.62,.56,.45)*(.75+.4*k);
+  if(stone){c=mix(vec3(.6,.55,.45),vec3(.74,.7,.62),k);if(yy<3.6&&H>14.)c=vec3(.3,.33,.37);} // limestone, and the zinc of a mansard for the top floor
   c*=.85+.3*n1;
   float rate=(house?.45:.3*(.4+1.3*fract(r.x*17.)))*night,on=mix(step(hash(ivec2(wi)+ivec2(r.zw*8192.)),rate),rate,far);
   vec3 rf=reflect(rd,n);float hue=fract(r.y*29.),fres=.1+.9*pow(1.-max(dot(-rd,n),0.),4.);
@@ -635,10 +651,14 @@ vec3 shadeCity(vec3 p,vec3 rd,float t){
   glass=sky(rf,1.,true)*tintG*fres*(curtain?1.:.7)+vec3(.012,.016,.02)+sunColor*.6*pow(max(dot(rf,sun),0.),220.);
   if(curtain)c=mix(vec3(.2,.22,.25),tintG*.14,step(wf.y,.28));
   emit=win*on*mix(vec3(1.,.7,.36),vec3(.8,.85,1.),step(.85,fract(r.y*53.)))*1.4;
+  if(iron){float lat=min(abs(fract((along+p.y)/7.)-.5),abs(fract((along-p.y)/7.)-.5)); // puddled iron: a lattice of girders, lit after dark
+   c=vec3(.2,.14,.1)*(.55+.9*smoothstep(.12,.04,lat));win=0.;emit=night*vec3(1.,.62,.2)*(.25+.5*smoothstep(.12,.04,lat));}
  }else{ // flat roofs: tar, gravel or pale membrane, with a kerb round the edge
   float q=fract(r.x*91.);
   c=(q<.45?vec3(.2,.2,.21):q<.75?vec3(.42,.41,.39):house?vec3(.33,.2,.15):vec3(.6,.6,.58))*(.75+.5*n1)*(.8+.4*hash(ivec2(floor(la/3.5))+ivec2(r.zw*999.)));
   c=mix(c,vec3(.34),smoothstep(-1.1,-.6,s));
+  if(stone)c=vec3(.3,.33,.37)*(.8+.4*n1);
+  if(iron)c=vec3(.2,.14,.1);
   c=mix(c,vec3(.82,.86,.93),smoothstep(.3,.16,mA(l).a));}
  float ndl=max(dot(n,sun),0.),sh=ndl>0.?shadow(p+n*(.12+.002*t),sun,t):0.;
  vec3 col=c*(sunColor*ndl*sh*cloudShade(p)+skyLight(n)*(n.y>.5?1.:.55+.45*smoothstep(0.,8.,y)));

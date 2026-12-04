@@ -1,13 +1,11 @@
-// Bakes a real city into the two images the shader reads (see "the real city" in shader.js).
+// Bakes a real city into the images the shader reads (see "the surveyed city" in shader.js).
 //
-//   node tools/bake-city.js <buildings dir> <streets.json> <elevation dir> <out dir>
+//   node tools/bake-city.js <city> <data dir> <elevation dir> <out dir>
 //
-// buildings dir: pages of San Francisco's Building Footprints (data.sf.gov, dataset ynuv-fyni) as JSON,
-//   each row a footprint polygon ("shape") and its median height above ground ("hgt_median_m").
-// streets.json: the city's street centre lines (dataset 3psu-pn9h): "line", "classcode", "layer", "active".
+// city: sf or paris (see CITIES below for what each expects in its data dir).
 // elevation dir: the zoom 11 Terrain Tiles covering the city, as raw 256 × 256 RGB files named t_<x>_<y>.rgb.
-// out dir: receives city.rgb, top.rgb (raw RGB, south row first) and city.json; tools/pack-city.py turns
-//   the raw files into images.
+// out dir: receives city.rgb, top.rgb and, where the city has water or mapped greenery, land.rgb (raw RGB,
+//   south row first) and city.json; tools/pack-city.py turns the raw files into images.
 //
 // city image, 4 m to a texel:
 //   R  distance to the nearest outside wall, negative indoors: (R - 128) / 8 metres
@@ -16,10 +14,62 @@
 // top image, 16 m to a texel:
 //   R  the tallest roof within 16 m, in 2 m steps rounded up     B  the same within 128 m
 //   G  how much of the cell is open ground (neither building nor street)
+// land image, 8 m to a texel:
+//   R  distance to the water's edge, negative on the water: (R - 128) / 4 metres     G  tree cover
 const fs = require('fs'), path = require('path');
-const [, , BDIR, STREETS, DEM, OUT] = process.argv;
+const [, , CITY, DATA, DEM, OUT] = process.argv;
 const R = 6378137, RAD = Math.PI / 180, CIRC = 2 * Math.PI * R, ZOOM = 11, N = 256 * 2 ** ZOOM;
-const WEST = -122.5160, SOUTH = 37.7040, MPP = 4, W = 3536, H = 3608, KB = Math.cos(37.77 * RAD);
+const files = re => fs.readdirSync(DATA).filter(f => re.test(f)).map(f => JSON.parse(fs.readFileSync(path.join(DATA, f))));
+const parts = (g, single) => !g ? [] : g.type === single ? [g.coordinates] : g.coordinates;
+// Each city reads its own sources and hands over buildings (polygons, height in metres), streets (lines,
+// half the roadway's width), water and greenery (polygons). Coordinates are longitude, latitude.
+const CITIES = {
+  // San Francisco, from data.sf.gov: b_*.json are pages of Building Footprints (dataset ynuv-fyni: "shape",
+  // "hgt_median_m"); streets.json is the street centre lines (3psu-pn9h: "line", "classcode", "layer", "active").
+  sf: {name: 'San Francisco', west: -122.5160, south: 37.7040, width: 3536, height: 3608, lat: 37.77,
+    read(add) {
+      for (const page of files(/^b_\d+\.json$/)) for (const row of page) { const h = Number(row.hgt_median_m); add.building(parts(row.shape, 'Polygon'), h > 0 ? h : 6); }
+      const HALF = {1: 11, 2: 9.5, 3: 8, 4: 7, 5: 6, 6: 4.5, 0: 3.5};
+      for (const row of files(/^streets\.json$/)[0]) {
+        const layer = row.layer || '';
+        if (!row.line || row.active === false || /^PAPER|PSEUDO|UPROW|PARKING/.test(layer)) continue;
+        let hw = HALF[row.classcode] || 3;
+        if (/^PARKS/.test(layer)) hw = Math.min(hw, 4.5);
+        if (/^PRIVATE/.test(layer)) hw = Math.min(hw, 3.5);
+        if (/PEDESTRI/.test(layer)) hw = 2.5;
+        add.street(parts(row.line, 'LineString'), hw);
+      }
+    }},
+  // Paris and its near suburbs, from IGN's BD TOPO (data.geopf.fr WFS, as GeoJSON pages): b_* batiment
+  // ("hauteur"), r_* troncon_de_route ("largeur_de_chaussee"), w_* surface_hydrographique, g_* zone_de_vegetation.
+  paris: {name: 'Paris', west: 2.225, south: 48.812, width: 3584, height: 2592, lat: 48.86, look: 1, iron: [2.29449, 48.85826, 75],
+    read(add) {
+      let foot = null;
+      for (const page of files(/^b_\d+\.json$/)) for (const {geometry, properties: p} of page.features) {
+        if (/projet|construction|ruine/i.test(p.etat_de_l_objet || '')) continue;
+        const polys = parts(geometry, 'Polygon');
+        if (p.nature === 'Tour, donjon' && polys.length && Math.hypot((polys[0][0][0][0] - 2.2945) * 73, (polys[0][0][0][1] - 48.8583) * 111) < .25) { if (p.hauteur > 50 && p.hauteur < 80) foot = polys[0][0]; continue; }
+        add.building(polys, p.hauteur > 0 ? p.hauteur : p.nombre_d_etages > 0 ? 3 * p.nombre_d_etages : 10);
+      }
+      if (foot) {   // the Eiffel Tower is surveyed as four blocks; give it its sweep instead, as a stack of shrinking squares
+        const cx = foot.reduce((s, c) => s + c[0], 0) / foot.length, cz = foot.reduce((s, c) => s + c[1], 0) / foot.length;
+        const PROFILE = [[0, 62], [57, 33], [115, 19], [200, 9.5], [276, 7.5], [300, 3], [324, 1.5]];   // height, half-width
+        for (let h = 12; h <= 324; h += 12) {
+          const k = PROFILE.findIndex(q => q[0] >= h), [h0, w0] = PROFILE[k - 1], [h1, w1] = PROFILE[k], w = w0 * (w1 / w0) ** ((h - h0) / (h1 - h0)) / 49;
+          add.building([[foot.map(c => [cx + (c[0] - cx) * w, cz + (c[1] - cz) * w])]], h);
+        }
+      }
+      for (const page of files(/^r_\d+\.json$/)) for (const {geometry, properties: p} of page.features) {
+        if (Number(p.position_par_rapport_au_sol) < 0 || /Sentier|Escalier|Chemin/.test(p.nature)) continue;   // tunnels and footpaths
+        add.street(parts(geometry, 'LineString'), Math.max((p.largeur_de_chaussee || 0) / 2, p.nature === 'Type autoroutier' ? 5 : 3));
+      }
+      for (const page of files(/^w_\d+\.json$/)) for (const {geometry, properties: p} of page.features) if (!(Number(p.position_par_rapport_au_sol) < 0)) add.water(parts(geometry, 'Polygon'));
+      for (const page of files(/^g_\d+\.json$/)) for (const {geometry} of page.features) add.green(parts(geometry, 'Polygon'));
+    }}
+};
+const place = CITIES[CITY];
+if (!place) throw Error('unknown city: ' + CITY);
+const WEST = place.west, SOUTH = place.south, MPP = 4, W = place.width, H = place.height, KB = Math.cos(place.lat * RAD);
 const CLOSE = 2, REACH = 16;                       // gaps narrower than CLOSE are built over · how far the wall distance is kept
 const northing = lat => R * Math.log(Math.tan(Math.PI / 4 + lat * RAD / 2)), N0 = northing(SOUTH);
 const px = lon => (lon - WEST) * RAD * R * KB, pz = lat => (northing(lat) - N0) * KB;
@@ -43,46 +93,46 @@ function smooth(lon, lat) {
 const shore = h => h > 0 ? h * h / (h + 5) : -h * h / (5 - h);
 const ground = (lon, lat) => { const h = smooth(lon, lat); return Math.max(shore(h > .5 ? Math.max(h, .6) : Math.min(h, -5)), 0); };
 
-// ---- buildings
-const buildings = [];
-for (const f of fs.readdirSync(BDIR).filter(f => /^b_\d+\.json$/.test(f))) {
-  for (const row of JSON.parse(fs.readFileSync(path.join(BDIR, f)))) {
-    if (!row.shape) continue;
-    const polys = row.shape.type === 'MultiPolygon' ? row.shape.coordinates : [row.shape.coordinates], rings = [];
+// ---- what the city is made of
+const buildings = [], streets = [], water = [], green = [];
+const project = polys => polys.map(poly => poly.map(ring => { const a = new Float64Array(ring.length * 2); ring.forEach((c, i) => { a[2 * i] = px(c[0]); a[2 * i + 1] = pz(c[1]); }); return a; })).flat();
+const flat = (list, polys) => { const rings = project(polys); if (rings.length) list.push(rings); };
+place.read({
+  building(polys, height) {
+    const rings = project(polys);
     let minx = 1e9, maxx = -1e9, minz = 1e9, maxz = -1e9, lon = 0, lat = 0, n = 0;
-    for (const poly of polys) for (const ring of poly) {
-      const a = new Float64Array(ring.length * 2);
-      ring.forEach((c, i) => {
-        const x = a[2 * i] = px(c[0]), z = a[2 * i + 1] = pz(c[1]);
-        minx = Math.min(minx, x); maxx = Math.max(maxx, x); minz = Math.min(minz, z); maxz = Math.max(maxz, z);
-        lon += c[0]; lat += c[1]; n++;
-      });
-      rings.push(a);
-    }
-    if (!n || maxx < 0 || minx > W * MPP || maxz < 0 || minz > H * MPP) continue;
-    const h = Number(row.hgt_median_m);
-    buildings.push({rings, minx, maxx, minz, maxz, roof: ground(lon / n, lat / n) + Math.max(h > 0 ? h : 6, 2.5)});
-  }
-}
+    for (const a of rings) for (let k = 0; k < a.length; k += 2) { minx = Math.min(minx, a[k]); maxx = Math.max(maxx, a[k]); minz = Math.min(minz, a[k + 1]); maxz = Math.max(maxz, a[k + 1]); }
+    for (const poly of polys) for (const ring of poly) for (const c of ring) { lon += c[0]; lat += c[1]; n++; }
+    if (!n || maxx < 0 || minx > W * MPP || maxz < 0 || minz > H * MPP) return;
+    buildings.push({rings, minx, maxx, minz, maxz, roof: ground(lon / n, lat / n) + Math.max(height, 2.5)});
+  },
+  street(lines, half) { for (const line of lines) streets.push({line, half}); },
+  water(polys) { flat(water, polys); },
+  green(polys) { flat(green, polys); }
+});
 console.log(buildings.length, 'buildings');
 
-// which texel centres are indoors, and in which building
-const owner = new Int32Array(W * H).fill(-1);
-buildings.forEach((b, id) => {
-  const j0 = Math.max(0, Math.ceil(b.minz / MPP - .5)), j1 = Math.min(H - 1, Math.floor(b.maxz / MPP - .5));
+// Calls each(texel) for every texel whose centre lies inside the rings.
+function fill(rings, each) {
+  let minz = 1e9, maxz = -1e9;
+  for (const a of rings) for (let k = 1; k < a.length; k += 2) { minz = Math.min(minz, a[k]); maxz = Math.max(maxz, a[k]); }
+  const j0 = Math.max(0, Math.ceil(minz / MPP - .5)), j1 = Math.min(H - 1, Math.floor(maxz / MPP - .5));
   for (let j = j0; j <= j1; j++) {
     const z = (j + .5) * MPP, xs = [];
-    for (const a of b.rings) for (let k = 0; k + 3 < a.length; k += 2) {
+    for (const a of rings) for (let k = 0; k + 3 < a.length; k += 2) {
       const z1 = a[k + 1], z2 = a[k + 3];
       if ((z1 <= z) !== (z2 <= z)) xs.push(a[k] + (z - z1) * (a[k + 2] - a[k]) / (z2 - z1));
     }
     xs.sort((p, q) => p - q);
     for (let k = 0; k + 1 < xs.length; k += 2) {
       const i0 = Math.max(0, Math.ceil(xs[k] / MPP - .5)), i1 = Math.min(W - 1, Math.floor(xs[k + 1] / MPP - .5));
-      for (let i = i0; i <= i1; i++) { const o = owner[j * W + i]; if (o < 0 || buildings[o].roof < b.roof) owner[j * W + i] = id; }
+      for (let i = i0; i <= i1; i++) each(j * W + i);
     }
   }
-});
+}
+// which texel centres are indoors, and in which building
+const owner = new Int32Array(W * H).fill(-1);
+buildings.forEach((b, id) => fill(b.rings, k => { const o = owner[k]; if (o < 0 || buildings[o].roof < b.roof) owner[k] = id; }));
 
 // is a point inside any building?
 const CELL = 32, GW = Math.ceil(W * MPP / CELL), GH = Math.ceil(H * MPP / CELL), grid = Array.from({length: GW * GH}, () => []);
@@ -137,17 +187,9 @@ for (let k = 0; k < W * H; k++) if (owner[k] < 0 && party[k] < Math.min(wall[k],
 
 // ---- streets: distance to the kerb
 const kerb = new Float32Array(W * H).fill(16);
-const HALF = {1: 11, 2: 9.5, 3: 8, 4: 7, 5: 6, 6: 4.5, 0: 3.5};
 let lanes = 0;
-for (const row of JSON.parse(fs.readFileSync(STREETS))) {
-  const layer = row.layer || '';
-  if (!row.line || row.active === false || /^PAPER|PSEUDO|UPROW|PARKING/.test(layer)) continue;
-  let hw = HALF[row.classcode] || 3;
-  if (/^PARKS/.test(layer)) hw = Math.min(hw, 4.5);
-  if (/^PRIVATE/.test(layer)) hw = Math.min(hw, 3.5);
-  if (/PEDESTRI/.test(layer)) hw = 2.5;
-  const lines = row.line.type === 'MultiLineString' ? row.line.coordinates : [row.line.coordinates];
-  for (const line of lines) for (let k = 0; k + 1 < line.length; k++) {
+for (const {line, half: hw} of streets) {
+  for (let k = 0; k + 1 < line.length; k++) {
     const ax = px(line[k][0]), az = pz(line[k][1]), bx = px(line[k + 1][0]), bz = pz(line[k + 1][1]), reach = hw + 16;
     const i0 = Math.max(0, Math.ceil((Math.min(ax, bx) - reach) / MPP - .5)), i1 = Math.min(W - 1, Math.floor((Math.max(ax, bx) + reach) / MPP - .5));
     const j0 = Math.max(0, Math.ceil((Math.min(az, bz) - reach) / MPP - .5)), j1 = Math.min(H - 1, Math.floor((Math.max(az, bz) + reach) / MPP - .5));
@@ -186,5 +228,31 @@ for (let c = 0; c < CW * CH; c++) { top[3 * c] = Math.ceil(near[c] / 2); top[3 *
 fs.mkdirSync(OUT, {recursive: true});
 fs.writeFileSync(path.join(OUT, 'city.rgb'), city);
 fs.writeFileSync(path.join(OUT, 'top.rgb'), top);
-fs.writeFileSync(path.join(OUT, 'city.json'), JSON.stringify({name: 'San Francisco', west: WEST, south: SOUTH, scale: KB, metres: MPP, width: W, height: H, map: 'map.webp', top: 'top.png'}));
+const meta = {name: place.name, west: WEST, south: SOUTH, scale: KB, metres: MPP, width: W, height: H, map: 'map.webp', top: 'top.png'};
+if (water.length || green.length) {   // the water's edge and the tree cover, at half the resolution
+  const wet = new Uint8Array(W * H), leafy = new Uint8Array(W * H);
+  for (const rings of water) fill(rings, k => { wet[k] = 1; });
+  for (const rings of green) fill(rings, k => { leafy[k] = 1; });
+  // distance in texels from each texel to the nearest one that is (or is not) water, by two sweeps
+  const sweep = inside => {
+    const d = new Float32Array(W * H);
+    for (let k = 0; k < W * H; k++) d[k] = wet[k] === inside ? 0 : 1e9;
+    const pass = (k, o, w) => { const v = d[k + o] + w; if (v < d[k]) d[k] = v; };
+    for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) { const k = j * W + i; if (i) pass(k, -1, 1); if (j) { pass(k, -W, 1); if (i) pass(k, -W - 1, 1.414); if (i < W - 1) pass(k, -W + 1, 1.414); } }
+    for (let j = H - 1; j >= 0; j--) for (let i = W - 1; i >= 0; i--) { const k = j * W + i; if (i < W - 1) pass(k, 1, 1); if (j < H - 1) { pass(k, W, 1); if (i < W - 1) pass(k, W + 1, 1.414); if (i) pass(k, W - 1, 1.414); } }
+    return d;
+  };
+  const toWater = sweep(1), toLand = sweep(0), LW = W / 2, LH = H / 2, land = Buffer.alloc(LW * LH * 3);
+  for (let j = 0; j < LH; j++) for (let i = 0; i < LW; i++) {
+    let sd = 0, cover = 0;
+    for (const k of [2 * j * W + 2 * i, 2 * j * W + 2 * i + 1, (2 * j + 1) * W + 2 * i, (2 * j + 1) * W + 2 * i + 1]) { sd += (wet[k] ? .5 - toLand[k] : toWater[k] - .5) * MPP / 4; cover += leafy[k] / 4; }
+    land[3 * (j * LW + i)] = Math.min(255, Math.max(0, Math.round(sd * 4) + 128));
+    land[3 * (j * LW + i) + 1] = Math.round(cover * 255);
+  }
+  fs.writeFileSync(path.join(OUT, 'land.rgb'), land);
+  meta.land = 'land.png';
+}
+if (place.look) meta.look = place.look;
+if (place.iron) meta.iron = place.iron;
+fs.writeFileSync(path.join(OUT, 'city.json'), JSON.stringify(meta));
 console.log('indoors', (100 * indoor / (W * H)).toFixed(1) + '% of the map · tallest roof', tallest, 'm above the sea');

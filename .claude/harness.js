@@ -12,12 +12,12 @@
   window.tourAt = async (p, alt = 160, opts = {}) => {
     RocketPup.pause(true); RocketPup.scale = opts.scale || 1;
     const f = RocketPup.fly;
-    f.x = p.x; f.z = p.z; f.floor = f.under = -1e9; f.y = 1000; f.turn = 0;
+    f.x = p.x; f.z = p.z; f.floor = f.want = f.under = -1e9; f.y = 1000; f.turn = 0;
     Object.assign(RocketPup.cam, {yaw: 0, pitch: .2, dist: 5.5, first: false, lookYaw: 0, lookPitch: 0}, opts.cam || {});
     if (opts.tod !== undefined) RocketPup.time(opts.tod);
     if (opts.heading !== undefined) { f.heading = opts.heading; RocketPup.cam.heading = opts.heading; }
     for (let i = 0; i < 10; i++) { RocketPup.step(6, .0005); await sleep(12); }
-    f.floor = f.under = -1e9;
+    f.floor = f.want = f.under = -1e9;
     for (let i = 0; i < 4; i++) { RocketPup.step(2, .0005); await sleep(12); }
     const fl = f.floor;
     f.y = opts.abs ? alt : Math.max(alt, fl + (opts.clear || 10)); f.vy = 0; f.climb = 0;
@@ -42,7 +42,7 @@
     ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'Space'].forEach(c => key(c, false));
     RocketPup.pause(true);
     const p = opts.at || World.find(biome, RocketPup.fly.x, RocketPup.fly.z), f = RocketPup.fly;
-    f.x = p.x; f.z = p.z; f.y = opts.alt || 150; f.floor = f.under = -1e9; f.vy = 0; f.climb = 0; f.turn = 0;
+    f.x = p.x; f.z = p.z; f.y = opts.alt || 150; f.floor = f.want = f.under = -1e9; f.vy = 0; f.climb = 0; f.turn = 0;
     if (opts.heading !== undefined) f.heading = opts.heading;
     RocketPup.time(opts.tod === undefined ? .3 : opts.tod);
     for (let i = 0; i < 20; i++) { RocketPup.step(1, .0005); await yieldNow(); }
