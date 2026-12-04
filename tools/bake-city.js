@@ -42,22 +42,14 @@ const CITIES = {
     }},
   // Paris and its near suburbs, from IGN's BD TOPO (data.geopf.fr WFS, as GeoJSON pages): b_* batiment
   // ("hauteur"), r_* troncon_de_route ("largeur_de_chaussee"), w_* surface_hydrographique, g_* zone_de_vegetation.
-  paris: {name: 'Paris', west: 2.225, south: 48.812, width: 3584, height: 2592, lat: 48.86, look: 1, iron: [2.29449, 48.85826, 75],
+  paris: {name: 'Paris', west: 2.225, south: 48.812, width: 3584, height: 2592, lat: 48.86, look: 1, tower: [2.294502, 48.858255],
     read(add) {
-      let foot = null;
       for (const page of files(/^b_\d+\.json$/)) for (const {geometry, properties: p} of page.features) {
         if (/projet|construction|ruine/i.test(p.etat_de_l_objet || '')) continue;
         const polys = parts(geometry, 'Polygon');
-        if (p.nature === 'Tour, donjon' && polys.length && Math.hypot((polys[0][0][0][0] - 2.2945) * 73, (polys[0][0][0][1] - 48.8583) * 111) < .25) { if (p.hauteur > 50 && p.hauteur < 80) foot = polys[0][0]; continue; }
+        // the Eiffel Tower is surveyed as four blocks: they are left out, and the shader builds the tower itself where "tower" says it stands
+        if (p.nature === 'Tour, donjon' && polys.length && Math.hypot((polys[0][0][0][0] - 2.2945) * 73, (polys[0][0][0][1] - 48.8583) * 111) < .25) continue;
         add.building(polys, p.hauteur > 0 ? p.hauteur : p.nombre_d_etages > 0 ? 3 * p.nombre_d_etages : 10);
-      }
-      if (foot) {   // the Eiffel Tower is surveyed as four blocks; give it its sweep instead, as a stack of shrinking squares
-        const cx = foot.reduce((s, c) => s + c[0], 0) / foot.length, cz = foot.reduce((s, c) => s + c[1], 0) / foot.length;
-        const PROFILE = [[0, 62], [57, 33], [115, 19], [200, 9.5], [276, 7.5], [300, 3], [324, 1.5]];   // height, half-width
-        for (let h = 12; h <= 324; h += 12) {
-          const k = PROFILE.findIndex(q => q[0] >= h), [h0, w0] = PROFILE[k - 1], [h1, w1] = PROFILE[k], w = w0 * (w1 / w0) ** ((h - h0) / (h1 - h0)) / 49;
-          add.building([[foot.map(c => [cx + (c[0] - cx) * w, cz + (c[1] - cz) * w])]], h);
-        }
       }
       for (const page of files(/^r_\d+\.json$/)) for (const {geometry, properties: p} of page.features) {
         if (Number(p.position_par_rapport_au_sol) < 0 || /Sentier|Escalier|Chemin/.test(p.nature)) continue;   // tunnels and footpaths
@@ -253,6 +245,6 @@ if (water.length || green.length) {   // the water's edge and the tree cover, at
   meta.land = 'land.png';
 }
 if (place.look) meta.look = place.look;
-if (place.iron) meta.iron = place.iron;
+if (place.tower) meta.tower = place.tower;
 fs.writeFileSync(path.join(OUT, 'city.json'), JSON.stringify(meta));
 console.log('indoors', (100 * indoor / (W * H)).toFixed(1) + '% of the map · tallest roof', tallest, 'm above the sea');

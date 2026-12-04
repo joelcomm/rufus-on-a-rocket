@@ -1,1 +1,1 @@
-{"name": "Paris", "west": 2.225, "south": 48.812, "scale": 0.6579011720457331, "metres": 4, "width": 3584, "height": 2592, "map": "map.webp", "top": "top.png", "land": "land.png", "look": 1, "iron": [2.29449, 48.85826, 75]}
+{"name": "Paris", "west": 2.225, "south": 48.812, "scale": 0.6579011720457331, "metres": 4, "width": 3584, "height": 2592, "map": "map.webp", "top": "top.png", "land": "land.png", "look": 1, "tower": [2.294502, 48.858255]}

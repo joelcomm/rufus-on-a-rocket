@@ -12,7 +12,7 @@ function rocketPup() {
   const materials = [
     {color: [.80, .80, .78], gloss: .85}, {color: [.60, .035, .03], gloss: .85}, {color: [.07, .07, .08], gloss: .55},
     {color: [.55, .56, .58], gloss: 1}, {color: [.02, .019, .02], fur: 1, silver: .3}, {color: [.17, .165, .16], fur: 1.7, silver: .9},
-    {color: [.011, .006, .004], gloss: .55}, {color: [.012, .012, .012], gloss: .7}, {color: [.8, .3, .36], gloss: .45},
+    {color: [.011, .006, .004], gloss: .3}, {color: [.012, .012, .012], gloss: .7}, {color: [.8, .3, .36], gloss: .45},
     {color: [.6, .03, .04], gloss: .25, flag: 1}, {color: [.85, .6, .15], gloss: .95}, {color: [.2, .09, .04], gloss: .3},
     {color: [1, .7, .35], glow: 5}, {color: [.022, .02, .021], fur: 1.5, silver: .4}, {color: [.05, .048, .047], fur: 1.3, silver: .7},
     {color: [.74, .73, .7], fur: 1.3}, {color: [1, 1, 1], glow: .35}, {color: [.015, .015, .017], gloss: .9}, {color: [.05, .045, .045], gloss: .1}, {color: [.07, .014, .018], gloss: .35}
@@ -77,7 +77,6 @@ function rocketPup() {
     place(ear, .17, 1.075, .2, 0, '.6+.12*sin(clock*11.)+boost*(.18+.16*sin(clock*23.))', '-.7-.22*sin(clock*13.+1.)-boost*(.3+.16*sin(clock*27.+1.))'),
     place(ear, -.17, 1.075, .2, 0, '-.6-.12*sin(clock*12.+2.)-boost*(.18+.16*sin(clock*25.+2.))', '-.7-.22*sin(clock*14.)-boost*(.3+.16*sin(clock*29.))'),
     ...both(s => place(sphere(.04, EYE), s * .086, .997, .397)),
-    ...both(s => place(sphere(.0055, GLINT), s * .086 + .013, 1.014, .4345)),
     ...both(s => place(sphere(.0432, LID), s * .086, '.997+.042*(1.-blink)', '.4-.037*(1.-blink)')),             // eyelids: tucked under the brow, down over the eye for a blink
     place(ellipsoid([.042, .033, .03], NOSE), 0, .948, .522),
     place(ellipsoid([.05, .012, .055], MOUTH), 0, .893, .44),                                 // the roof of the mouth, hidden until the jaw drops

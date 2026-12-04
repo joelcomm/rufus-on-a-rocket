@@ -162,8 +162,8 @@ const World = (() => {
     const bytes = image => { const c = Object.assign(document.createElement('canvas'), {width: image.width, height: image.height}).getContext('2d'); c.drawImage(image, 0, 0); return c.getImageData(0, 0, image.width, image.height).data; };
     cover = {w: top.width, h: top.height, data: bytes(top), per: perMetre / 4, green: land && {w: land.width, h: land.height, data: bytes(land), per: perMetre / 2}};
     names.city = m.name;
-    const iron = m.iron && {...spot(m.iron[1], m.iron[0]), r: m.iron[2]};   // a landmark built of girders
-    city = {x: corner.x, z: corner.z, perMetre, map, top, land, look: m.look || 0, iron};
+    const tower = m.tower && spot(m.tower[1], m.tower[0]);   // where the Eiffel Tower stands: the shader builds it there
+    city = {x: corner.x, z: corner.z, perMetre, map, top, land, look: m.look || 0, tower};
     stamp++;
   }).catch(() => {});
   // Inside the survey nothing is invented: no formula town, farms or dunes, and level ground under the streets.

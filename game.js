@@ -138,6 +138,45 @@
   }
 
   // Towers are too tall to dodge at the last moment, so over a dense city the floor follows most of
+  // ---- the Eiffel Tower. It is taller than the probe looks ahead, and it can be flown under, so the game
+  // keeps the rocket clear of it here. Its outline is a tent 330 m high: met from above, the rocket is
+  // carried over it like any roof, from further off. Aimed at an arch from below the glide slope that ends
+  // there, the rocket is bound for the arch instead: the tower no longer lifts it, the air above narrows to
+  // the arch, which is its ceiling under the tower, and the legs are walls it is eased away from.
+  function underTower(dt) {
+    const t = World.city && World.city.tower;
+    if (!t) return;
+    if (t.base === undefined) { const o = World.sample(t.x, t.z, {}); if (!o.known) return; t.base = Math.max(o.elev > 0 ? o.elev * o.elev / (o.elev + 5) : 0, 0); t.floor = -1e9; }
+    const across = (x, z) => [(x - t.x + z - t.z) * Math.SQRT1_2, (x - t.x - z + t.z) * Math.SQRT1_2];   // its faces stand cornerwise to the map
+    let [a, b] = across(fly.x, fly.z);
+    const m = Math.max(Math.abs(a), Math.abs(b));
+    if (m > 700) { t.bound = false; t.floor = -1e9; return; }
+    if (Math.min(Math.abs(a), Math.abs(b)) > 32 || m > 520) t.bound = false; else if (fly.y - t.base < 42 + .25 * Math.max(m - 48, 0)) t.bound = true;
+    if (!t.bound) {
+      let want = -1e9;
+      for (let d = 0; d <= 480; d += 6) {
+        const ang = fly.heading - fly.turn * TURN * d / (2 * fly.speed), fx = Math.sin(ang), fz = Math.cos(ang);
+        for (let side = -1; side <= 1; side++) {
+          const w = side * (5 + .04 * d), [p, q] = across(fly.x + fx * d - fz * w, fly.z + fz * d + fx * w), r = Math.max(Math.abs(p), Math.abs(q));
+          if (r < 65) want = Math.max(want, t.base + Math.min(-80 * Math.log(Math.max(r - 6.5, .01) / 59), 332) + CLEARANCE - .9 * SPEED / fly.speed * Math.max(d - 5, 0));
+        }
+      }
+      const from = Math.max(t.floor, Math.min(fly.y, want));               // a steady climb, never a leap
+      t.floor = want < from ? want : from + Math.min(want - from, 1.5 * fly.speed * dt);
+      if (fly.y < t.floor) { fly.y += (t.floor - fly.y) * ease(25, dt); fly.climb = Math.max(fly.climb, 0); }
+      return;
+    }
+    t.floor = -1e9;
+    if (m < 80 && Math.abs(a) > 19 && Math.abs(b) > 19) {                 // towards a leg: eased back into the passage
+      const k = ease(m < 48 ? 8 : 3, dt);
+      if (Math.abs(a) < Math.abs(b)) a += (Math.sign(a) * 19 - a) * k; else b += (Math.sign(b) * 19 - b) * k;
+      fly.x = t.x + (a + b) * Math.SQRT1_2; fly.z = t.z + (a - b) * Math.SQRT1_2;
+    }
+    const s = Math.min(Math.abs(a), Math.abs(b), m < 48 ? 99 : 22);
+    let cap = t.base + 13 + Math.sqrt(Math.max(784 - s * s, 0)) + .5 * Math.max(m - 40, 0);
+    if (m > 48) cap = Math.max(cap, fly.floor + .5);                      // a roof on the way in still comes first
+    if (fly.y > cap) { fly.y += (cap - fly.y) * ease(m < 48 ? 25 : 6, dt); fly.climb = Math.min(fly.climb, 0); }
+  }
   // the skyline, read from the climate atlas along the curve being flown. The probe handles the rest.
   const spot = {}, towers = u => { const c = sstep(.75, 1, u); return 9 + 31 * sstep(.5, .75, u) + 170 * c * c; };
   function skyline() {
@@ -282,6 +321,7 @@
     const floor = Math.max(fly.floor, skyline());
     if (fly.y < floor) { fly.y += (floor - fly.y) * ease(25, dt); fly.climb = Math.max(fly.climb, 0); }
     fly.y = Math.max(Math.min(fly.y, CEILING), fly.under + 2.5);
+    underTower(dt);
     fly.vy += ((fly.y - before) / dt - fly.vy) * ease(4, dt);
     // boost: Space opens the throttle for as long as it is held
     const burning = keys.has('Space');
@@ -335,9 +375,9 @@
     const past = [Math.sin(fly.heading) * fly.speed, fly.vy, Math.cos(fly.heading) * fly.speed].map((v, i) => (wafted[i] - v) * .0125);   // a speck's travel past the camera in most of a frame, so its streaks join up from one frame to the next
     const town = World.city;                                               // a surveyed city, once its maps have arrived
     if (town && !town.shown) town.shown = engine.image('cityMap', 3, town.map, true) && engine.image('cityTop', 11, town.top, false) && (!town.land || engine.image('cityLand', 12, town.land, true)) ? 1 : -1;
-    const on = town && town.shown > 0, iron = on && town.iron;
+    const on = town && town.shown > 0, spire = on && town.tower && town.tower.base !== undefined && town.tower;
     const shared = {originK, macro: [atlas.x - ox, atlas.z - oz, 1 / (ATLAS * TEXEL)], city: on ? [town.x - ox, town.z - oz, town.perMetre, town.land ? 1 : 0] : NOCITY,
-      cityMore: on ? [iron ? iron.x - ox : 0, iron ? iron.z - oz : 0, iron ? iron.r : 0, town.look || 0] : NOCITY};
+      cityLook: on ? town.look || 0 : 0, eiffelSite: spire ? [spire.x - ox, spire.z - oz, spire.base, 1] : NOCITY};
     engine.probe(LOOK, 9, {...shared, probe: flag[1], probeP: [rider[0], rider[2], Math.sin(fly.heading), Math.cos(fly.heading)],
       probeK: -fly.turn * TURN / (2 * fly.speed), probeC: [eye[0], eye[2]]}, onProbe);
     engine.draw({eye, target, up, zoom: 1.9 - .34 * fly.boost, origin: [ox, oz], mover: {pos: rider, rot: riderRot}, shutter: .3 + .45 * fly.boost},
