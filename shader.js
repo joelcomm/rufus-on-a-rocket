@@ -28,7 +28,8 @@ uniform int probe;
 uniform vec4 probeP;
 uniform float probeK;
 uniform vec2 probeC;
-const float FAR=16000.,NEAR=3600.,TREEFAR=2400.,PROPFAR=420.,AMP=900.,CB=600.,CT=1000.,CM=740.,TOP=1150.,TAU=6.2831853;
+float TREEFAR=2400.; // how far off single trees are drawn; main() brings it in when the scene is drawn too small to resolve them
+const float FAR=16000.,NEAR=3600.,PROPFAR=420.,AMP=900.,CB=600.,CT=1000.,CM=740.,TOP=1150.,TAU=6.2831853;
 mat2 spin(float a){return mat2(cos(a),sin(a),-sin(a),cos(a));}
 float capped(vec2 q){return length(max(q,0.))+min(max(q.x,q.y),0.);}
 float boxDist(vec3 p,vec3 b){vec3 q=abs(p)-b;return length(max(q,0.))+min(max(q.x,max(q.y,q.z)),0.);}
@@ -443,7 +444,8 @@ vec3 shadeLand(vec3 p,vec3 rd,float t){
  float gw=t<1800.?gust(l)-.5:0.,near=smoothstep(240.,30.,t); // gw: the gust passing over this spot · near: where fine detail shows
  float eb=max(2.,.004*t),fb=min(fo,6.);
  float nb=normalize(vec3(gnd(l-vec2(eb,0),t,fb)-gnd(l+vec2(eb,0),t,fb),2.*eb,gnd(l-vec2(0,eb),t,fb)-gnd(l+vec2(0,eb),t,fb))).y;
- float slope=1.-(wood||prop?nb:mix(nb,n.y,.3)),n64=wn(l,64),n8=wn(l,512),n1=wn(l,4096),n300=wn(l,13);
+ float fine=t*2./(zoom*res.y),w8=smoothstep(1.,3.,8./fine),w6=smoothstep(1.,3.,5.85/fine); // fine: metres one drawn pixel covers here. Patterns smaller than a few pixels are faded to their average, or they would twinkle from frame to frame
+ float slope=1.-(wood||prop?nb:mix(nb,n.y,.3)),n64=mix(.5,wn(l,64),smoothstep(1.,3.,64./fine)),n8=w8>0.?mix(.5,wn(l,512),w8):.5,n1=wn(l,4096),n300=wn(l,13);
  float line=mix(-400.,1500.,smoothstep(.14,.6,T)),cold=smoothstep(line-50.,line+70.,p.y+90.*(n64-.5)+30.*n8);
  vec3 emit=vec3(0);
  // grass, lusher where it rains
@@ -453,7 +455,7 @@ vec3 shadeLand(vec3 p,vec3 rd,float t){
  c*=1.+.9*gw+(near>0.?near*(.3*(wn(l,2048)-.5)+.25*(wn(l,8192)-.5)+.45*(windNoise(l,300,200,1.8)-.5)):0.);
  // drifts of spring wildflowers
  float fl=smoothstep(.74,.95,lush);
- if(fl>.01){float k=wn(l+70.,40),drift=.55*wn(l,128)+.3*wn(l,700)+.15*n1;
+ if(fl>.01){float k=wn(l+70.,40),drift=.55*mix(.5,wn(l,128),smoothstep(1.,3.,32./fine))+.3*(w6>0.?mix(.5,wn(l,700),w6):.5)+.15*n1;
   vec3 fc=k<.3?vec3(.85,.62,.04):k<.5?vec3(.8,.22,.42):k<.68?vec3(.42,.2,.7):k<.84?vec3(.85,.85,.8):vec3(.75,.06,.04);
   c=mix(c,fc,fl*smoothstep(.44,.62,drift)*mix(.3+.6*smoothstep(.2,.8,.6*n1+.4*wn(l,1700)),.6,smoothstep(30.,220.,t)));}
  if(lush>.45&&t<110.){ // single blooms underfoot
@@ -754,6 +756,7 @@ void main(){
    l=probeP.xy+f*d+vec2(-f.y,f.x)*((float(ic.y)-3.5)/3.5*(5.+.12*d));}
   float v=clamp((topHeight(l)+200.)/2200.,0.,1.)*65535.,hi=floor(v/256.);
   outColor=vec4(hi/255.,floor(v-hi*256.)/255.,0.,1.);return;}
+ TREEFAR=clamp(2.*zoom*res.y,900.,2400.); // a tree narrower than a pixel or two only twinkles: past that distance the forest is painted as one canopy
  vec2 uv=(2.*(gl_FragCoord.xy+jit)-res)/res.y;
  vec3 f=normalize(target-eye),r=normalize(cross(f,camUp)),d=normalize(f*zoom+r*uv.x+cross(r,f)*uv.y);
  mat3 inv=transpose(riderRot);vec3 ro=inv*(eye-riderPos),rl=inv*d,c;
@@ -827,6 +830,7 @@ vec3 effects(vec3 c,vec3 ro,vec3 rd,float depth){
   float c0=e1.x,c1=c0+e1.y,c2=c1+e1.z,c3=c2+e1.w,c4=c3+e2.x,c5=c4+e2.y,c6=c5+e2.z,sl=length(streak);
   ivec3 last=ivec3(1<<30);
   for(int j=0;j<4;j++){float s=.5*exp2(float(j));int n=8192>>j;
+   float join=smoothstep(.3,.8,.4*s/max(sl,1e-4));if(join<=0.)continue; // the nearest specks cross the view too fast for their streaks to meet from frame to frame, and would only flash: leave them out
    vec3 e=streak*min(1.,.4*s/max(sl,1e-4));float across=sqrt(max(dot(e,e)-dot(e,rd)*dot(e,rd),0.));
    for(int i=0;i<4;i++){float d=s*(3.+(float(i)+.5));
     if(d>far+s)break;
@@ -849,7 +853,7 @@ vec3 effects(vec3 c,vec3 ro,vec3 rd,float depth){
     else if(u<c6){rad=.009;col=L;a=.5;}
     else{rad=.022;col=vec3(.7,1.,.25);lamp=true;a=smoothstep(.2,1.,sin(clock*(1.5+2.*r.z)+40.*r.w));}
     float re=clamp(rad,.75*pix*tp,4.5*pix*tp); // never finer than a pixel, never a blot
-    a*=exp(-d2/(re*re))*min(1.,rad*rad/(re*re))*(.45+1.1*re/(2.*re+across))*smoothstep(.6,1.4,tp)*smoothstep(2.6*s,3.6*s,tp)*(1.-smoothstep(6.*s,7.4*s,tp));
+    a*=join*exp(-d2/(re*re))*min(1.,rad*rad/(re*re))*(.45+1.1*re/(2.*re+across))*smoothstep(.6,1.4,tp)*smoothstep(2.6*s,3.6*s,tp)*(1.-smoothstep(6.*s,7.4*s,tp));
     c=lamp?c+col*a:u>=c0&&u<c1?c+(1.-c)*.6*a:mix(c,col,a);}}} // rain only ever brightens what is behind it
  if(flock.y>.01){ // birds, a flock to a 512 m cell at most, each wheeling in its own wide circle: skeins in a V, echelons in
   // one slanting line and loose swarms; big birds or small, dark or (over water) pale; each a pair of beating wings

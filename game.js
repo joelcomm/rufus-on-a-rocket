@@ -331,7 +331,7 @@
     flock[0] += (roost - flock[0]) * (Math.abs(roost - flock[0]) > 250 ? 1 : ease(.25, dt));
     flock[1] = .6 * (1 - air.weather[0]) * (1 - .6 * sstep(.3, .15, here.T)) * (1 - .6 * here.desert) * (1 - air.rain);
     flock[2] = .1 + .8 * (1 - sstep(-.02, .03, here.s));                 // gulls over the sea
-    const past = [Math.sin(fly.heading) * fly.speed, fly.vy, Math.cos(fly.heading) * fly.speed].map((v, i) => (wafted[i] - v) * .0028);   // a speck's travel past the camera in one exposure
+    const past = [Math.sin(fly.heading) * fly.speed, fly.vy, Math.cos(fly.heading) * fly.speed].map((v, i) => (wafted[i] - v) * .0125);   // a speck's travel past the camera in most of a frame, so its streaks join up from one frame to the next
     const shared = {originK, macro: [atlas.x - ox, atlas.z - oz, 1 / (ATLAS * TEXEL)]};
     engine.probe(LOOK, 9, {...shared, probe: flag[1], probeP: [rider[0], rider[2], Math.sin(fly.heading), Math.cos(fly.heading)],
       probeK: -fly.turn * TURN / (2 * fly.speed), probeC: [eye[0], eye[2]]}, onProbe);
