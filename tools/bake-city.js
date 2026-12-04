@@ -15,7 +15,7 @@
 //   R  the tallest roof within 16 m, in 2 m steps rounded up     B  the same within 128 m
 //   G  how much of the cell is open ground (neither building nor street)
 // land image, 8 m to a texel:
-//   R  distance to the water's edge, negative on the water: (R - 128) / 4 metres     G  tree cover
+//   R  distance to the water's edge, negative on the water: (R - 128) / 2 metres     G  tree cover
 const fs = require('fs'), path = require('path');
 const [, , CITY, DATA, DEM, OUT] = process.argv;
 const R = 6378137, RAD = Math.PI / 180, CIRC = 2 * Math.PI * R, ZOOM = 11, N = 256 * 2 ** ZOOM;
@@ -42,13 +42,15 @@ const CITIES = {
     }},
   // Paris and its near suburbs, from IGN's BD TOPO (data.geopf.fr WFS, as GeoJSON pages): b_* batiment
   // ("hauteur"), r_* troncon_de_route ("largeur_de_chaussee"), w_* surface_hydrographique, g_* zone_de_vegetation.
-  paris: {name: 'Paris', west: 2.225, south: 48.812, width: 3584, height: 2592, lat: 48.86, look: 1, tower: [2.294502, 48.858255],
+  paris: {name: 'Paris', west: 2.225, south: 48.812, width: 3584, height: 2592, lat: 48.86, look: 1, tower: [2.294502, 48.858255], arch: [2.2950437, 48.8737717], church: [2.3499087, 48.8530122],
     read(add) {
       for (const page of files(/^b_\d+\.json$/)) for (const {geometry, properties: p} of page.features) {
         if (/projet|construction|ruine/i.test(p.etat_de_l_objet || '')) continue;
         const polys = parts(geometry, 'Polygon');
-        // the Eiffel Tower is surveyed as four blocks: they are left out, and the shader builds the tower itself where "tower" says it stands
-        if (p.nature === 'Tour, donjon' && polys.length && Math.hypot((polys[0][0][0][0] - 2.2945) * 73, (polys[0][0][0][1] - 48.8583) * 111) < .25) continue;
+        // the Eiffel Tower, the Arc de Triomphe and Notre-Dame are surveyed as plain blocks: they are left out, and
+        // the shader builds each of them itself where "tower", "arch" and "church" say they stand
+        const near = (lon, lat, km) => polys.length && Math.hypot((polys[0][0][0][0] - lon) * 73.2, (polys[0][0][0][1] - lat) * 111.2) < km;
+        if (p.nature === 'Tour, donjon' && near(2.2945, 48.8583, .25) || p.nature === 'Arc de triomphe' && near(2.2950, 48.8738, .1) || p.nature === 'Eglise' && near(2.3499, 48.8530, .13)) continue;
         add.building(polys, p.hauteur > 0 ? p.hauteur : p.nombre_d_etages > 0 ? 3 * p.nombre_d_etages : 10);
       }
       for (const page of files(/^r_\d+\.json$/)) for (const {geometry, properties: p} of page.features) {
@@ -238,13 +240,13 @@ if (water.length || green.length) {   // the water's edge and the tree cover, at
   for (let j = 0; j < LH; j++) for (let i = 0; i < LW; i++) {
     let sd = 0, cover = 0;
     for (const k of [2 * j * W + 2 * i, 2 * j * W + 2 * i + 1, (2 * j + 1) * W + 2 * i, (2 * j + 1) * W + 2 * i + 1]) { sd += (wet[k] ? .5 - toLand[k] : toWater[k] - .5) * MPP / 4; cover += leafy[k] / 4; }
-    land[3 * (j * LW + i)] = Math.min(255, Math.max(0, Math.round(sd * 4) + 128));
+    land[3 * (j * LW + i)] = Math.min(255, Math.max(0, Math.round(sd * 2) + 128));
     land[3 * (j * LW + i) + 1] = Math.round(cover * 255);
   }
   fs.writeFileSync(path.join(OUT, 'land.rgb'), land);
   meta.land = 'land.png';
 }
 if (place.look) meta.look = place.look;
-if (place.tower) meta.tower = place.tower;
+for (const mark of ['tower', 'arch', 'church']) if (place[mark]) meta[mark] = place[mark];
 fs.writeFileSync(path.join(OUT, 'city.json'), JSON.stringify(meta));
 console.log('indoors', (100 * indoor / (W * H)).toFixed(1) + '% of the map · tallest roof', tallest, 'm above the sea');

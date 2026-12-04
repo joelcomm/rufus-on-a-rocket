@@ -50,14 +50,15 @@ const World = (() => {
   const MINI = place.mini || 5, ZOOM = MINI === 1 ? 11 : 9, ACROSS = 2 ** ZOOM, N = 256 * ACROSS;
 
   // The map is flat (Web Mercator), scaled so that distances are right at the latitude the flight began.
-  // x runs east and z north, both from the starting point.
+  // x runs east and z south, both from the starting point: the engine looks along +z with +x on its left,
+  // so south has to be +z for east to come out on the right of a rider heading north.
   const K = Math.cos(place.lat * RAD), U = MINI / K;                     // Mercator metres per game metre
   const northing = lat => R * Math.log(Math.tan(Math.PI / 4 + lat * RAD / 2));
   const MY0 = northing(place.lat), S = U / CIRC * N;                     // tile pixels per game metre
   const PX0 = (place.lon / 360 + .5) * N, PY0 = (.5 - MY0 / CIRC) * N;
-  const latitude = z => (2 * Math.atan(Math.exp((MY0 + z * U) / R)) - Math.PI / 2) / RAD;
+  const latitude = z => (2 * Math.atan(Math.exp((MY0 - z * U) / R)) - Math.PI / 2) / RAD;
   const longitude = x => ((place.lon + x * U / R / RAD + 180) % 360 + 360) % 360 - 180;
-  const spot = (lat, lon) => ({x: ((lon - place.lon + 540) % 360 - 180) * RAD * R / U, z: (northing(lat) - MY0) / U});
+  const spot = (lat, lon) => ({x: ((lon - place.lon + 540) % 360 - 180) * RAD * R / U, z: (MY0 - northing(lat)) / U});
 
   // ---- elevation tiles: 256 × 256 heights each, fetched once and kept
   const tiles = new Map(), loading = new Map();
@@ -91,14 +92,14 @@ const World = (() => {
   }
   // Real height in metres at a point of the game's map; NaN where the tile has not arrived.
   function height(x, z) {
-    const px = PX0 + x * S - .5, py = PY0 - z * S - .5, ix = Math.floor(px), iy = Math.floor(py), fx = px - ix, fy = py - iy;
+    const px = PX0 + x * S - .5, py = PY0 + z * S - .5, ix = Math.floor(px), iy = Math.floor(py), fx = px - ix, fy = py - iy;
     const a = pixel(ix, iy), b = pixel(ix + 1, iy), c = pixel(ix, iy + 1), d = pixel(ix + 1, iy + 1);
     return a + (b - a) * fx + (c - a) * fy + (a - b - c + d) * fx * fy;
   }
   // The same, rounded off: each height is a weighted blend of the nine pixels around it, so slopes turn
   // gradually instead of creasing along the pixel grid.
   function smooth(x, z) {
-    const px = PX0 + x * S - .5, py = PY0 - z * S - .5, ix = Math.round(px), iy = Math.round(py), tx = px - ix, ty = py - iy;
+    const px = PX0 + x * S - .5, py = PY0 + z * S - .5, ix = Math.round(px), iy = Math.round(py), tx = px - ix, ty = py - iy;
     const wx = [.5 * (.5 - tx) * (.5 - tx), .75 - tx * tx, .5 * (.5 + tx) * (.5 + tx)], wy = [.5 * (.5 - ty) * (.5 - ty), .75 - ty * ty, .5 * (.5 + ty) * (.5 + ty)];
     let sum = 0;
     for (let j = 0; j < 3; j++) for (let i = 0; i < 3; i++) sum += wx[i] * wy[j] * pixel(ix + i - 1, iy + j - 1);
@@ -107,7 +108,7 @@ const World = (() => {
   // Fetches every tile within reach metres of a point.
   function gather(x, z, reach) {
     const jobs = [], x0 = Math.floor((PX0 + (x - reach) * S) / 256), x1 = Math.floor((PX0 + (x + reach) * S) / 256);
-    const y0 = Math.floor((PY0 - (z + reach) * S) / 256), y1 = Math.floor((PY0 - (z - reach) * S) / 256);
+    const y0 = Math.floor((PY0 + (z - reach) * S) / 256), y1 = Math.floor((PY0 + (z + reach) * S) / 256);
     for (let ty = Math.max(y0, 0); ty <= Math.min(y1, ACROSS - 1); ty++) for (let tx = x0; tx <= x1; tx++) jobs.push(load((tx % ACROSS + ACROSS) % ACROSS, ty));
     return Promise.all(jobs);
   }
@@ -158,12 +159,13 @@ const World = (() => {
   const picture = src => fetch(src).then(r => r.ok ? r.blob() : Promise.reject(new Error(src))).then(b => createImageBitmap(b, {colorSpaceConversion: 'none', premultiplyAlpha: 'none'}));
   const surveyed = !place.city ? Promise.resolve() : fetch(place.city + '/city.json').then(r => r.json()).then(async m => {
     const [map, top, land] = await Promise.all([picture(place.city + '/' + m.map), picture(place.city + '/' + m.top), m.land ? picture(place.city + '/' + m.land) : null]);
-    const corner = spot(m.south, m.west), perMetre = MINI * m.scale / K / m.metres;     // the pictures' scale is true at their own latitude
+    const perMetre = MINI * m.scale / K / m.metres, sw = spot(m.south, m.west);          // the pictures' scale is true at their own latitude
+    const corner = {x: sw.x, z: sw.z - m.height / perMetre};                             // their first row is the northern edge
     const bytes = image => { const c = Object.assign(document.createElement('canvas'), {width: image.width, height: image.height}).getContext('2d'); c.drawImage(image, 0, 0); return c.getImageData(0, 0, image.width, image.height).data; };
     cover = {w: top.width, h: top.height, data: bytes(top), per: perMetre / 4, green: land && {w: land.width, h: land.height, data: bytes(land), per: perMetre / 2}};
     names.city = m.name;
-    const tower = m.tower && spot(m.tower[1], m.tower[0]);   // where the Eiffel Tower stands: the shader builds it there
-    city = {x: corner.x, z: corner.z, perMetre, map, top, land, look: m.look || 0, tower};
+    const mark = at => at && spot(at[1], at[0]);   // where a monument stands that the shader builds itself
+    city = {x: corner.x, z: corner.z, perMetre, map, top, land, look: m.look || 0, tower: mark(m.tower), arch: mark(m.arch), church: mark(m.church)};
     stamp++;
   }).catch(() => {});
   // Inside the survey nothing is invented: no formula town, farms or dunes, and level ground under the streets.
@@ -278,7 +280,7 @@ const World = (() => {
   }
 
   // ---- the page: where the flight is, where else it could go, and whose data this is
-  const start = {x: 0, z: 0, heading: place.heading, alt: 150};
+  const start = {x: 0, z: 0, heading: Math.PI - place.heading, alt: 150};   // the game's heading turns from +z, which is south
   const ready = Promise.race([Promise.all([gather(0, 0, 24000), surveyed]), new Promise(done => setTimeout(done, 9000))]).then(() => {
     const h = height(0, 0);
     start.alt = (h === h ? Math.max(h, 0) / MINI : 0) + 170;

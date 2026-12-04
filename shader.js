@@ -18,9 +18,10 @@ uniform sampler2D macroA,macroB,macroC; // A: elevation, ruggedness, urban (nega
                                         // C: metres to the nearest river, half its width, rainfall, mountains
 uniform vec3 macro;              // atlas centre (xz) and 1/extent
 uniform sampler2D cityMap,cityTop; // a surveyed city, where the world has one: walls, roofs and kerbs · the tallest roofs around
-uniform vec4 city;               // its south-west corner (xz), texels per metre (0: no city), and 1 where it has a land map
+uniform vec4 city;               // its north-west corner (xz; z runs south), texels per metre (0: no city), and 1 where it has a land map
 uniform sampler2D cityLand;      // that map: the water's edge and the tree cover
 uniform float cityLook;          // the city's look (1: pale stone under zinc roofs)
+uniform vec4 arcSite,notreSite;   // the Arc de Triomphe and Notre-Dame, likewise: the middle of each (xz), the height of the ground there, 1
 uniform vec4 eiffelSite;         // the Eiffel Tower, where the city has it: the middle of its base (xz), the height of the ground there, 1 (the game keeps the rocket clear of it: see underTower in game.js)
 uniform vec4 weather;            // night, cloud cover, haze density, ground mist
 uniform vec3 bolt;               // lightning: where it strikes (xz) and a seed
@@ -85,7 +86,11 @@ float cityRoof(vec2 cu){vec2 c=floor(texelFetch(cityMap,ivec2(cu),0).gb*255.+.5)
 float cityKerb(vec2 cu){vec2 x=cu-.5,fl=floor(x),f=x-fl;ivec2 i=ivec2(fl);
  vec4 v=floor(vec4(texelFetch(cityMap,i,0).b,texelFetch(cityMap,i+ivec2(1,0),0).b,texelFetch(cityMap,i+ivec2(0,1),0).b,texelFetch(cityMap,i+ivec2(1,1),0).b)*255.+.5);
  v-=64.*floor(v/64.);return (mix(mix(v.x,v.y,f.x),mix(v.z,v.w,f.x),f.y)-32.)*.5;}
-vec2 cityGround(vec2 cu){vec2 c=textureLod(cityLand,cu/vec2(textureSize(cityMap,0)),0.).rg;return vec2((c.r*255.-128.)*.25,c.g);} // metres to the water's edge (negative on the water) · tree cover
+vec2 cityGround(vec2 cu){vec2 c=textureLod(cityLand,cu/vec2(textureSize(cityMap,0)),0.).rg;return vec2((c.r*255.-128.)*.5,c.g);} // metres to the water's edge (negative on the water) · tree cover
+float shore(float h);
+// Mapped water lies in a channel between quay walls, DEEP under the streets. wd: metres to the water's edge.
+const float DEEP=7.;
+float cityChannel(vec2 l,out float wd){vec2 cu=cityAt(l);wd=99.;if(city.w<=0.||!cityHas(cu))return 0.;wd=cityGround(cu).x;return DEEP*smoothstep(1.2,-1.2,wd);}
 // The top of a building s metres in from its wall (s is negative indoors). The survey gives the height of the eaves;
 // in a city of mansards the roof climbs steeply from them for a floor and a half, then eases up to its ridge.
 const float MANSARD=5.6;
@@ -115,6 +120,62 @@ float cityStep(vec3 p,vec3 rd,float tol,out int hit){
  if(o<tol){hit=2;return max(s,o);}
  clearance=min(clearance,o);
  return max(min(rd.y<0.?o/-rd.y:1e9,2./hl),.05);} // over a roof, but a taller neighbour may be a step away
+
+// ---------------------------------------------------------------- bridges
+// Where a street crosses mapped water there is a bridge: a deck with a slight hump and a parapet along
+// each side, carried on stone arches that spring from the bank and from a pier every 21 m out; mid-river,
+// past where the map can tell how far the bank is, one flat span joins the two halves.
+// wd: metres to the water's edge (negative over the water) · g0: the level of the quays here.
+float bridge(vec3 p,float wd,float g0){
+ float kb=cityKerb(cityAt(p.xz)),top=g0+.9*smoothstep(0.,-16.,wd),a=-wd,under=top-1.5;
+ if(a<62.4){float u=(mod(a,21.3)-10.65)/9.15;under=abs(u)<1.?top-1.-4.4*(1.-sqrt(1.-u*u)):-1e3;}
+ else if(a<63.4)under=-1e3;
+ return max(max(p.y-top-(kb>2.6?1.:0.),under-p.y),max(kb-3.2,wd-.5));}
+float bridgeAt(vec3 p){float wd;cityChannel(p.xz,wd);return wd<4.?bridge(p,wd,shore(mA(p.xz).r)):1e3;}
+
+// ---------------------------------------------------------------- the Arc de Triomphe
+// 45 m wide, 22 deep and 50 high; the great arch, 29 m high, runs through it along the Champs-Élysées and
+// a lesser one, 19 m high, crosses it. q: x along its long faces, z through the great arch.
+const vec2 ARCX=vec2(.4335,-.9012);
+vec3 arcAt(vec3 p){vec2 d=p.xz-arcSite.xy;return vec3(dot(d,ARCX),p.y-arcSite.z,dot(d,vec2(ARCX.y,-ARCX.x)));}
+float vault(vec2 q,float r,float spring){return q.y<spring?abs(q.x)-r:length(vec2(q.x,q.y-spring))-r;} // negative inside an arched opening
+float arc(vec3 q){
+ vec3 a=abs(q);float far=max(max(a.x-24.5,a.z-13.),max(q.y-51.,-3.-q.y));
+ if(far>2.)return far;
+ float out_=q.y>37.&&q.y<39.2?.9:q.y>47.6?.5:q.y<3.?.4:0.; // the cornice, the crown of the attic and the plinth stand proud
+ vec2 dd=vec2(a.x-22.5,a.z-11.)-out_;
+ return max(max(length(max(dd,0.))+min(max(dd.x,dd.y),0.),q.y-49.6),-min(vault(q.xy,7.31,21.88),vault(q.zy,4.22,14.46)));}
+
+// ---------------------------------------------------------------- Notre-Dame
+// 135 m from the west front to the apse: two towers of 69 m, the nave and choir under a lead roof whose ridge
+// stands 44 m up, aisles and chapels below, the transept, the spire of 96 m over the crossing, and the
+// flying buttresses down each side and round the apse. q: x east along the nave, z across it.
+const vec2 NDX=vec2(.905,.426);
+vec3 notreAt(vec3 p){vec2 d=p.xz-notreSite.xy;return vec3(dot(d,NDX),p.y-notreSite.z,dot(d,vec2(-NDX.y,NDX.x)));}
+float box2(vec2 q,vec2 h){vec2 d=abs(q)-h;return length(max(d,0.))+min(max(d.x,d.y),0.);}
+// r: metres out from the axis (round the apse, from its centre) · bay: 0 at a buttress to 1 between two · lat: metres from the nearest buttress's plane
+void notreBay(vec3 q,out float r,out float bay,out float lat){
+ if(q.x>45.){r=length(vec2(q.x-45.,q.z));float f=mod(atan(q.z,q.x-45.)+.2244,.4488)-.2244;lat=r*abs(f);bay=abs(f)/.2244;}
+ else{r=abs(q.z);lat=abs(mod(q.x-6.,6.5)-3.25);bay=lat/3.25;}}
+float notre(vec3 q){
+ float az=abs(q.z),far=max(max(abs(q.x-2.)-75.,az-30.),max(q.y-98.,-3.-q.y));
+ if(far>2.)return far;
+ float r,bay,lat;notreBay(q,r,bay,lat);
+ float west=-47.3-q.x,tx=abs(q.x-6.);
+ float d=max(max(r-24.5,west),(q.y-13.-(24.5-r)*.457)*.9);                               // aisles and chapels under a lean-to roof
+ d=min(d,max(max(r-7.,west),(q.y-35.-(7.-r)*1.36)*.59));                                 // the nave and choir, and their roof
+ d=min(d,max(max(tx-8.9,az-25.7),(q.y-35.-(8.9-tx)*1.07)*.68));                          // the transept
+ d=min(d,max(box2(vec2(q.x+56.05,q.z),vec2(8.75,22.3)),q.y-45.));                        // the west front
+ d=min(d,max(box2(vec2(q.x+56.05,az-15.5),vec2(7.,6.8)),q.y-69.));                       // its towers
+ float r2=length(q.xz-vec2(6.,0.));
+ d=min(d,min(max(r2-2.6,abs(q.y-46.)-6.),max(max(r2-2.4*(96.-q.y)/44.,52.-q.y),q.y-96.))); // the spire
+ if(r>6.&&q.y>10.&&q.y<33.){ // flying buttresses: a pier with its pinnacle on the outer wall, and the flyer leaning in to the high wall
+  float pier=min(max(abs(r-23.6)-1.,q.y-27.),max(abs(r-23.6)-(31.-q.y)*.25,27.-q.y));
+  float fly=max(max(abs(q.y-25.5-(23.6-r)*.36)-.7,r-23.6),7.-r);
+  float bt=max(lat-.55,min(pier,fly));
+  if(q.x<45.)bt=max(bt,max(11.5-tx,-44.-q.x));
+  d=min(d,bt);}
+ return .8*d;}
 
 // ---------------------------------------------------------------- the Eiffel Tower
 // Built to its real measure, in metres: four lattice legs 125 m apart at the ground that sweep in to
@@ -164,7 +225,7 @@ float terrain(vec2 l,vec4 A,float des,float fo){
  if(des>.01){
   float a=noised(l*vec2(1./128.,1./512.),originK*ivec2(32,8)).x,b=noised(l*vec2(1./32.,1./128.),originK*ivec2(128,32)).x;
   a=1.-abs(2.*a-1.);b=1.-abs(2.*b-1.);h+=des*(15.*a*a+2.2*b);}
- return shore(h);}
+ float wd;return shore(h)-cityChannel(l,wd);}
 // The tree that owns the cell under l, if any. Slim conifers stand 6.4 m apart where it is cold or
 // high, broad round crowns 12.8 m apart elsewhere; a slow warp keeps them out of straight rows.
 // Palms fringe warm shores and islands whatever the forest cover.
@@ -272,7 +333,8 @@ float lotDist(vec3 p,Lot b){
  return d;}
 
 // ---------------------------------------------------------------- marching
-// How far a ray may safely advance from p. kind reports contact: 1 ground or tree, 2 building, 3 the Eiffel Tower.
+// How far a ray may safely advance from p. kind reports contact: 1 ground or tree, 2 building, 3 the Eiffel Tower,
+// 4 a bridge, 5 the Arc de Triomphe, 6 Notre-Dame.
 // The step also stops at cell borders, so for penumbras the room around the ray is kept apart:
 // clearance is the distance to the nearest tree or building, lift the height above the ground.
 // The relief is summed coarse octaves first: high above the ground the first four, plus the most
@@ -292,19 +354,25 @@ float advance(vec3 p,vec3 rd,float t,out int kind){
  float dc=1e9;
  if(city.z>0.){int hit;dc=cityStep(p,rd,tol,hit);if(hit==2){kind=2;return dc;}}
  if(eiffelSite.w>0.){float de=eiffel(eiffelAt(p));if(de<tol){kind=3;return de;}dc=min(dc,de);clearance=min(clearance,de);}
+ if(arcSite.w>0.){float de=arc(arcAt(p));if(de<tol){kind=5;return de;}dc=min(dc,de);clearance=min(clearance,de);}
+ if(notreSite.w>0.){float de=notre(notreAt(p));if(de<tol){kind=6;return de;}dc=min(dc,de);clearance=min(clearance,de);}
+ float cv=0.,wd=99.;if(city.w>0.&&top<16.)cv=cityChannel(l,wd); // near mapped water: its channel, and the bridges over it
+ if(wd<4.)zone=max(zone,3.);
  if(fo>4.&&top>zone+1.&&top>need)return min((top-zone)/k,dc);
  relief(r,4,fo);
  float h=A.r+A.g*AMP*(r.a-.42);
  if(des>.01){
   float a=noised(l*vec2(1./128.,1./512.),originK*ivec2(32,8)).x,b=noised(l*vec2(1./32.,1./128.),originK*ivec2(128,32)).x;
   a=1.-abs(2.*a-1.);b=1.-abs(2.*b-1.);h+=des*(15.*a*a+2.2*b);}
- float g=shore(h),dy=p.y-g;
+ float g=shore(h)-cv,dy=p.y-g;
  if(g<1.3||max(B.b,palms(A.a,g))<.02)tz=0.;
  if(pz>0.&&scatter(A,B,g)<=0.)pz=0.;
- zone=max(max(tz,bz),pz);lift=dy;
+ zone=max(max(tz,bz),pz);if(wd<4.)zone=max(zone,cv+3.);lift=dy;
  if(dy>zone+1.)return min((dy-zone)/k,dc);
  if(dy<tol){kind=1;return dy;}
  float d=min(dy/k,dc);
+ if(cv>0.&&dy<DEEP+1.)d=min(d,max(-wd-1.2,.3)/max(length(rd.xz),1e-4)); // down in the channel: no further than the quay wall
+ if(wd<4.){float db=bridge(p,wd,g+cv);if(db<tol){kind=4;return db;}d=min(d,max(.6*db,.15));clearance=min(clearance,db);}
  if(tz>0.){ // trees are true solids, one per cell
   Tree tr;
   if(treeAt(l,A,B,g,t,tr)){float dT=crown(vec3(tr.q.x,dy,tr.q.y),tr);if(dT<tol){kind=1;return dT;}d=min(d,.8*dT);clearance=min(clearance,.8*dT);}
@@ -334,6 +402,8 @@ vec2 march(vec3 ro,vec3 rd,float t,float tmax,int steps,float lod){
   for(int i=0;i<6;i++){float m=.5*(tp+t);vec3 p=ro+rd*m;if(p.y<gnd(p.xz,m+lod,octs(m+lod)))t=m;else tp=m;}
  }else if(kind==2&&d<-.1){ // stepped into a surveyed building: back out to its face
   for(int i=0;i<8;i++){float m=.5*(tp+t);if(cityIn(ro+rd*m))t=m;else tp=m;}
+ }else if(kind==4&&d<-.1){ // stepped into a bridge
+  for(int i=0;i<8;i++){float m=.5*(tp+t);if(bridgeAt(ro+rd*m)<0.)t=m;else tp=m;}
  }else if(kind==0){ // out of steps: carry on over bare ground, then a flat-earth estimate, so the horizon never tears
   float h=0.,rh=length(rd.xz);
   for(int i=0;i<48;i++){vec3 p=ro+rd*t;h=p.y-gnd(p.xz,t+lod,octs(t+lod));
@@ -596,8 +666,9 @@ vec3 shadeLand(vec3 p,vec3 rd,float t){
    deck=smoothstep(3.4,2.8,kb);
    paved=max(max(max(deck,smoothstep(7.,5.,gd.x)),smoothstep(2.2,1.2,cityWall(cu))),.85*smoothstep(22.,55.,tall-g))*(1.-sn); // among towers the open ground is plaza, not lawn
    c=mix(c,vec3(.33,.32,.3)*(.85+.3*n1),paved);
-   c=mix(c,vec3(.045,.045,.05)*(.8+.4*n1),smoothstep(.2,-.2,kb)*(1.-sn));
-   emit+=night*vec3(1.,.62,.28)*.22*smoothstep(5.,-3.,kb)*(wood?.3:1.);
+   float dry=smoothstep(-1.3,-.6,gd.x); // no street lies on the water: there it is a bridge overhead
+   deck*=dry;c=mix(c,vec3(.045,.045,.05)*(.8+.4*n1),smoothstep(.2,-.2,kb)*(1.-sn)*dry);
+   emit+=night*vec3(1.,.62,.28)*.22*smoothstep(5.,-3.,kb)*(wood?.3:1.)*dry;
    um=max(um,paved);}
  if(wood){
   float bd=v.y/max(tr.h,1.),stem=length(v.xz-tr.sway*bd*bd),leaf=n3(v*.42+40.*tr.tint);
@@ -646,7 +717,7 @@ vec3 shadeLand(vec3 p,vec3 rd,float t){
     vec3 wc=mix(body,sky(rf,1.,true),fr)+sunColor*sh*cs*(2.5*pow(gl,300.)+.06*pow(gl,30.));
     wc=mix(wc,vec3(.72,.8,.88)*(sunColor*day+skyLight(vec3(0,1,0))),.85*cold);                         // frozen over where it snows
     lit=mix(lit,wc,wet);}}}
- if(gd.x<.5&&!wood&&!prop){float wet=smoothstep(.5,-1.,gd.x)*(1.-deck); // a mapped river or lake: its bridges stay dry
+ if(gd.x<.5&&!wood&&!prop){float wet=smoothstep(-.9,-1.5,gd.x); // a mapped river or lake, at the foot of its quay walls
   if(wet>0.){
    vec2 gr=(.1*noised((l-WIND*clock*1.2)/4.,originK*1024).yz+.07*noised(l-WIND*clock*1.8,originK*4096).yz)*mix(1.,.3,smoothstep(150.,1500.,t));
    vec3 wv=normalize(vec3(-gr.x,1.,-gr.y)),rf=reflect(rd,wv);rf.y=abs(rf.y)+.02;rf=normalize(rf);
@@ -772,7 +843,77 @@ vec3 shadeTower(vec3 p,vec3 rd,float t){
   else{float ar=smoothstep(.2,.3,abs(fract(dot(q.xz,abs(n.x)>abs(n.z)?vec2(0,1):vec2(1,0))/2.2)-.5));c=mix(c*1.25,c*.5,ar*step(abs(fract(y*.4)-.5),.36));lamp=.5;}}
  float ndl=max(dot(n,sun),0.),sh=ndl>0.?shadow(p+n*(.15+.003*t),sun,t):0.;
  return c*(sunColor*ndl*sh*cloudShade(p)+skyLight(n))+night*lamp*vec3(1.,.6,.2)*(.75+.25*n.y);}
+// Stone bridges: the street carries on over the deck, between parapets.
+vec3 shadeBridge(vec3 p,vec3 rd,float t){
+ vec2 l=p.xz,cu=cityAt(l),k=vec2(1,-1)*(.12+.002*t);
+ float wd=cityGround(cu).x,kb=cityKerb(cu),top=shore(mA(l).r)+.9*smoothstep(0.,-16.,wd),night=weather.x,n1=wn(l,4096);
+ vec3 n=normalize(k.xyy*bridgeAt(p+k.xyy)+k.yyx*bridgeAt(p+k.yyx)+k.yxy*bridgeAt(p+k.yxy)+k.xxx*bridgeAt(p+k.xxx)-1e-4*rd);
+ if(dot(n,rd)>0.)n=-n;
+ vec3 c=vec3(.43,.38,.3)*(.85+.3*n1)*(1.-.14*smoothstep(.42,.5,abs(fract(p.y/.7)-.5))*smoothstep(400.,80.,t)),emit=vec3(0);
+ if(n.y>.6&&p.y>top-.4){
+  if(kb<2.6)c=kb>.1?vec3(.33,.32,.3)*(.85+.3*n1):vec3(.045,.045,.05)*(.8+.4*n1);
+  emit=night*vec3(1.,.62,.28)*.22*smoothstep(5.,-3.,kb);}
+ else if(n.y<-.2)c*=.6;
+ float ndl=max(dot(n,sun),0.),sh=ndl>0.?shadow(p+n*(.15+.003*t),sun,t):0.;
+ return c*(sunColor*ndl*sh*cloudShade(p)+skyLight(n)*(n.y<-.2?.5:1.))+emit;}
+// The Arc de Triomphe: pale limestone, sculpture on its piers, a frieze under the cornice, coffers in its vaults; floodlit after dark.
+vec3 shadeArc(vec3 p,vec3 rd,float t){
+ vec3 q=arcAt(p);vec2 k=vec2(1,-1)*(.04+.0015*t);
+ vec3 g=normalize(k.xyy*arc(q+k.xyy)+k.yyx*arc(q+k.yyx)+k.yxy*arc(q+k.yxy)+k.xxx*arc(q+k.xxx));
+ vec3 n=normalize(vec3(ARCX.x*g.x+ARCX.y*g.z,g.y,ARCX.y*g.x-ARCX.x*g.z)-1e-4*rd);
+ if(dot(n,rd)>0.)n=-n;
+ float night=weather.x,near=smoothstep(500.,90.,t);vec3 a=abs(q);
+ vec3 c=vec3(.43,.37,.27)*(.88+.24*wn(p.xz,4096))*(1.-.16*smoothstep(.44,.5,abs(fract(q.y/1.1)-.5))*near);
+ bool inMain=a.x<7.4&&a.z<11.2&&q.y<29.4,inSide=a.z<4.3&&a.x<22.6&&q.y<18.9;
+ if(g.y>.7&&q.y>49.)c=vec3(.3,.3,.29);
+ else if(inMain&&q.y>21.5){vec2 cf=fract(vec2(atan(q.x,q.y-21.88)*7.31/2.3,q.z/2.3))-.5;c*=.55+.45*smoothstep(.3,.36,max(abs(cf.x),abs(cf.y)));} // coffers
+ else if(inSide&&q.y>14.2){vec2 cf=fract(vec2(atan(q.z,q.y-14.46)*4.22/1.7,q.x/1.7))-.5;c*=.6+.4*smoothstep(.3,.36,max(abs(cf.x),abs(cf.y)));}
+ else if(!inMain&&!inSide){
+  float fig=n3(q*vec3(1.3,1.1,1.3));
+  if(q.y>33.4&&q.y<36.6)c*=.55+.7*n3(q*vec3(2.6,1.2,2.6));                                   // the frieze
+  else if(q.y>4.&&q.y<19.&&a.x>9.&&a.x<21.&&a.z>10.5)c*=.45+.85*fig;                          // the sculpture groups, one to each pier
+  else if(q.y>23.&&q.y<31.5&&a.x>9.5&&a.x<20.5&&a.z>10.5)c*=.6+.6*n3(q*vec3(1.8,.9,1.8));     // the reliefs above them
+  else if(q.y>39.6&&q.y<47.4)c*=.74+.26*step(.3,abs(fract((a.z>10.5?q.x:q.z)/2.95)-.5));     // the attic, a shield to each bay
+ }
+ float ndl=max(dot(n,sun),0.),sh=ndl>0.?shadow(p+n*(.15+.003*t),sun,t):0.;
+ return c*(sunColor*ndl*sh*cloudShade(p)+skyLight(n)*(inMain||inSide?.6:1.)+night*vec3(1.,.8,.55)*(inMain||inSide?.75:.5)*(.6+.4*smoothstep(50.,0.,q.y)));}
+// Notre-Dame: cleaned limestone under lead roofs, stained glass in every bay and in the three roses, the portals and the gallery of kings on the west front.
+vec3 shadeNotre(vec3 p,vec3 rd,float t){
+ vec3 q=notreAt(p);vec2 k=vec2(1,-1)*(.04+.0015*t);
+ vec3 g=normalize(k.xyy*notre(q+k.xyy)+k.yyx*notre(q+k.yyx)+k.yxy*notre(q+k.yxy)+k.xxx*notre(q+k.xxx));
+ vec3 n=normalize(vec3(NDX.x*g.x-NDX.y*g.z,g.y,NDX.y*g.x+NDX.x*g.z)-1e-4*rd);
+ if(dot(n,rd)>0.){n=-n;g=-g;}
+ float night=weather.x,near=smoothstep(500.,90.,t),az=abs(q.z),tx=abs(q.x-6.),r,bay,lat;notreBay(q,r,bay,lat);
+ float r2=length(q.xz-vec2(6.,0.)),glass=0.,lamp=.5;
+ vec3 c=vec3(.57,.53,.44)*(.88+.24*wn(p.xz,4096))*(1.-.1*smoothstep(.44,.5,abs(fract(q.y/.9)-.5))*near),tint=vec3(.1,.16,.5);
+ bool front=q.x<-47.&&q.y<69.5;
+ if(r2<3.2&&q.y>38.){c=vec3(.1,.11,.13);lamp=.15;}                                             // the spire, in lead
+ else if(front){
+  if(g.y>.7){c=vec3(.2,.2,.21);lamp=.1;}
+  else if(abs(g.x)>.7){float s=az-15.5; // the faces that look west and east
+   if(q.y>47.5&&q.y<65.&&abs(abs(s)-3.)<1.2&&az>8.7)c=vec3(.05,.05,.06);                    // belfry openings
+   else if(q.y>38.2&&q.y<45.)c*=.5+.5*step(.3,abs(fract(q.z/1.15)-.5));                       // the open gallery
+   else if(q.x<-64.){
+    float dz=min(az,abs(az-13.6)),w=az<6.8?3.7:3.1,hh=az<6.8?12.5:10.8;
+    if(q.y<hh*(1.-.4*dz*dz/(w*w))&&dz<w)c=mix(vec3(.11,.065,.045),c*.7,smoothstep(.75,1.,dz/w)); // three portals
+    else if(q.y>14.6&&q.y<18.2)c*=.62+.38*step(.5,fract(q.z/1.4));                              // the gallery of kings
+    else{float rr=length(vec2(q.z,q.y-28.5));if(rr<4.9){glass=1.;tint=mix(vec3(.5,.06,.1),vec3(.08,.14,.55),step(.5,fract(atan(q.z,q.y-28.5)*1.91+floor(rr/1.2)*.5)));
+      c*=step(.12,abs(fract(atan(q.z,q.y-28.5)*1.91)-.5))*step(.1,abs(fract(rr/1.63)-.5));}}}}
+  else{float s=q.x+56.05;if(q.y>47.5&&q.y<65.&&abs(abs(s)-3.)<1.2)c=vec3(.05,.05,.06);}}
+ else if(g.y>.3&&(q.y>35.1&&(r<7.4||tx<9.3)||q.y>13.2&&r>7.3)){c=vec3(.13,.14,.16)*(.85+.3*wn(p.xz,4096))*(1.-.2*smoothstep(.4,.5,abs(fract(lat/.8)-.5))*near);lamp=.12;} // lead roofs
+ else if(tx<9.2&&az>25.2){float rr=length(vec2(q.x-6.,q.y-26.));                              // the transept fronts and their roses
+  if(rr<6.3){glass=1.;tint=mix(vec3(.5,.06,.1),vec3(.08,.14,.55),step(.5,fract(atan(q.x-6.,q.y-26.)*1.91+floor(rr/1.3)*.5)));
+   c*=step(.12,abs(fract(atan(q.x-6.,q.y-26.)*1.91)-.5))*step(.1,abs(fract(rr/2.1)-.5));}
+  else if(q.y<10.&&tx<2.6)c=vec3(.11,.065,.045);}
+ else if(bay>.42&&(r>6.5&&r<7.6&&q.y>21.5&&q.y<33.2||r>24.&&q.y>3.5&&q.y<11.)&&abs(g.y)<.5){   // a tall window to each bay, high and low
+  glass=1.;tint=mix(vec3(.08,.14,.5),vec3(.45,.08,.12),step(.6,fract(floor(q.x/6.5)*.37+q.y*.21)));c*=step(.08,abs(bay-.72));}
+ if(glass>0.){c=mix(c,tint*.25,.85);lamp=.2;}
+ float ndl=max(dot(n,sun),0.),sh=ndl>0.?shadow(p+n*(.15+.003*t),sun,t):0.;
+ return c*(sunColor*ndl*sh*cloudShade(p)+skyLight(n)+night*lamp*vec3(1.,.82,.58))+glass*night*tint*1.6;}
 vec3 shadeHit(vec3 ro,vec3 rd,vec2 h,float lod){vec3 p=ro+rd*h.x;
+ if(h.y>5.5)return shadeNotre(p,rd,h.x+lod);
+ if(h.y>4.5)return shadeArc(p,rd,h.x+lod);
+ if(h.y>3.5)return shadeBridge(p,rd,h.x+lod);
  if(h.y>2.5)return shadeTower(p,rd,h.x+lod);
  if(h.y>1.5)return shadeBuilding(p,rd,h.x+lod);
  return shadeLand(p,rd,h.x+lod);}
@@ -926,7 +1067,8 @@ float landmarks(vec3 ro,vec3 rd,float tmax,out vec3 col){
 float topHeight(vec2 l){vec4 A=mA(l),B=mB(l);Tree tr;float g=max(terrain(l,A,B.r,10.),0.);
  if(treeAt(l,A,B,g,0.,tr)&&length(tr.q)<tr.rad+1.5)g+=1.06*tr.h;
  if(A.b>.01||B.g>.3){Lot b;if(lot(l,b)&&all(lessThan(abs(b.q),b.hw+1.5)))g=max(g,b.base+b.top+b.tier+b.roof);}
- if(city.z>0.){vec2 cu=cityAt(l);if(cityHas(cu)&&cityWall(cu)<1.5)g=max(g,cityRoof(cu)+(cityLook>.5?MANSARD:0.));}
+ if(city.z>0.){vec2 cu=cityAt(l);if(cityHas(cu)&&cityWall(cu)<1.5)g=max(g,cityRoof(cu)+(cityLook>.5?MANSARD:0.));
+  float wd;float cv=cityChannel(l,wd);if(wd<1.&&cityKerb(cu)<4.2)g=max(g,g+cv+2.2);} // over a bridge, not under it
  ivec2 ci=ivec2(floor(l/512.));vec4 r=hash4(ci+originK*8+ivec2(11,5));vec2 site=(vec2(ci)+.2+.6*r.zw)*512.,w=l-site;Mark m;
  if(dot(w,w)<9100.&&markAt(r,site,false,m)){ // towers, the sweep of their blades, and masts
   if(m.kind>1.5){vec2 b=l-m.c.xz;if(dot(b,b)<120.)g=max(g,22.);}
