@@ -458,8 +458,9 @@ float cover(vec2 l){l-=clock*10.*WIND;
 vec2 stormAt(vec2 l){if(stormy<=0.)return vec2(0);float w1=wn(l-clock*10.*WIND,1);return stormy*vec2(smoothstep(.6,.78,w1),smoothstep(.48,.62,w1));}
 float cloudShade(vec3 p){float c=cover(p.xz+sun.xz*(max(CM-p.y,0.)/max(sun.y,.12)));return 1.-(.75+.2*sto)*smoothstep(0.,.6,c);}
 // Cloud water at a point: flat-based heaps, taller where the cover is thicker, their sides broken
-// into billows 256 m and 64 m across and, close by, wisps of 16 m.
-float cloud(vec3 p,float fine){
+// into billows 256 m and 64 m across and, close by, wisps of 16 m. fine and wisp (0..1) fade the two finer
+// kinds out where the march steps too coarsely to resolve them: sampled anyway, they come out as speckle.
+float cloud(vec3 p,float fine,float wisp){
  float h=(p.y-CB)/(CT-CB);if(h<=0.||h>=1.)return 0.;
  float a=cover(p.xz);if(a<=0.)return 0.;
  vec3 q=vec3(p.x-clock*10.*WIND.x,p.y,p.z-clock*10.*WIND.y)/256.+vec3(originK.x,0,originK.y)*16.;
@@ -467,8 +468,8 @@ float cloud(vec3 p,float fine){
  if(d<=0.)return 0.;
  d=1.7*d-.75*(1.-.4*a)*b;
  if(d<-.25)return 0.;
- d-=fine>0.?.24*n3(q*4.+vec3(0.,clock*.02,0.)):.12;
- if(fine>.3&&d>-.1)d-=.1*fine*n3(q*16.+vec3(0.,clock*.08,0.));
+ d-=fine>0.?mix(.12,.24*n3(q*4.+vec3(0.,clock*.02,0.)),fine):.12;
+ if(wisp>0.&&d>-.1)d-=.1*wisp*n3(q*16.+vec3(0.,clock*.08,0.));
  return clamp(d*3.,0.,1.);}
 // Marches the view through the layer as far as tmax. Returns light gathered and opacity; tm is the
 // mean distance of what was met. Steps lengthen with distance, and start at a different point each frame.
@@ -478,13 +479,20 @@ vec4 clouds(vec3 ro,vec3 rd,float tmax,float n,out float tm){
  else{float ta=(CB-ro.y)/rd.y,tb=(CT-ro.y)/rd.y;t0=max(min(ta,tb),0.);t1=min(max(ta,tb),tmax);}
  t1=min(t1,15000.);
  if(t1<=t0)return vec4(0);
- float L=t1-t0,g=mix(1.25,1.03,smoothstep(0.,1.,t0/L)),span=pow(g,18.)-1.,T=1.,s=max(dot(rd,sun),0.),ws=0.,ts=0.,x=1.;
- vec3 acc=vec3(0),amb=mix(fog,zenith,.4)*(1.-.5*weather.x)+.02*sunColor;
- for(int i=0;i<18;i++){
+ // a long path is stepped in lengthening strides; a short one (looking steeply down or up through the layer) evenly and in more of them
+ float L=t1-t0,N=L<3000.?26.:18.,g=mix(mix(1.035,1.25,smoothstep(700.,6000.,L)),1.03,smoothstep(0.,1.,t0/L)),span=pow(g,N)-1.,T=1.,s=max(dot(rd,sun),0.),ws=0.,ts=0.,x=1.;
+ vec3 acc=vec3(0),amb=mix(fog,zenith,.4)*(1.-.5*weather.x)+.02*sunColor;bool was=false;float tp=t0;
+ for(int i=0;i<26;i++){
+  if(float(i)>=N)break;
   float ta=t0+L*(x-1.)/span,dt=L*x*(g-1.)/span,tt=ta+dt*n;x*=g;
-  vec3 p=ro+rd*tt;float d=cloud(p,smoothstep(260.,60.,dt));
-  if(d>.004){
-   float dark=1.-.84*sto,d2=cloud(p+sun*90.,0.),h=(p.y-CB)/(CT-CB),lt=(exp(-3.2*d2-.7*d)+.16*exp(-.8*d2))*(.6+.4*smoothstep(.1,.5,h)); // the second term: light that has bounced around inside
+  float f1=smoothstep(110.,40.,dt),f2=smoothstep(26.,9.,dt);vec3 p=ro+rd*tt;float d=cloud(p,f1,f2);
+  if(d<=.004){was=false;tp=tt;continue;}
+  if(!was&&dt>24.){ // coming upon a cloud in a long stride: find where its edge is and sample a set depth inside, so the surface is drawn where it stands and not where the stride happened to fall
+   float lo=tp,hi=tt;for(int k=0;k<3;k++){float m=.5*(lo+hi);if(cloud(ro+rd*m,f1,0.)>.004)hi=m;else lo=m;}
+   tt=hi+min(.5*dt,36.);p=ro+rd*tt;d=max(cloud(p,f1,f2),.35*d);}
+  was=true;tp=tt;
+  {
+   float dark=1.-.84*sto,d2=cloud(p+sun*90.,0.,0.),h=(p.y-CB)/(CT-CB),lt=(exp(-3.2*d2-.7*d)+.16*exp(-.8*d2))*(.6+.4*smoothstep(.1,.5,h)); // the second term: light that has bounced around inside
    vec3 col=(sunColor*lt*(.48+1.7*pow(s,7.)*(1.-.6*d))+amb*(.4+.8*h))*dark+flash*exp(-dot(p.xz-bolt.xy,p.xz-bolt.xy)*4e-7)*vec3(.7,.8,1.)*(.7+.9*weather.x);
    float a=1.-exp(-d*dt*.035);
    acc+=T*a*col;ts+=T*a*tt;ws+=T*a;T*=1.-a;
@@ -1157,7 +1165,7 @@ void main(){
     vec2 off=vec2(zig(p.y/85.,bolt.z),zig(p.y/85.,bolt.z+7.))*75.+vec2(zig(p.y/21.,bolt.z+3.),zig(p.y/21.,bolt.z+5.))*18.;
     float dist=abs(dot(p.xz-bolt.xy-off,normalize(vec2(-d.z,d.x)))),wd=max(.9,.0013*tb);
     c+=flash*vec3(.8,.86,1.)*(16.*smoothstep(1.8*wd,.5*wd,dist)+.5*exp(-dist/(16.+.008*tb)));}}
-  float tc;vec4 cl=clouds(eye,d,min(depth,15000.),n,tc);
+  float tc;vec4 cl=clouds(eye,d,min(depth,15000.),fract(52.9829189*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715)))+19.7771*(jit.x+.5)),tc); // an ordered dither, which the blend over neighbours and frames evens out better than white noise
   if(cl.a>.002){c=c*(1.-cl.a)+mix(cl.rgb,haze(d,1.)*cl.a,veil(d,tc));if(cl.a>.6)far=tc;}}
  if(far>0.&&fuzzD<.05){ // hair tips stand out past the edge of the coat, longer where it is shaggy and when boost ruffles it
   float reach=(.016+.008*finish(fuzzId).y)*(1.+1.2*boost),tip=n3(fuzzQ*vec3(75.,75.,26.)+vec3(0.,0.,clock*(1.+3.*boost)));
