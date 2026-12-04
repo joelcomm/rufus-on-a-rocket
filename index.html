@@ -1,0 +1,53 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Rufus on a Rocket · Merlin 3D</title>
+<style>
+*{box-sizing:border-box}html,body{height:100%}body{margin:0;overflow:hidden;background:#0d1a22;color:#fff6df;font:15px system-ui,sans-serif}
+canvas{width:100%;height:100dvh;display:block;touch-action:none;cursor:grab;outline:none}canvas:active{cursor:grabbing}
+header,footer{position:fixed;left:0;width:100%;padding:22px clamp(18px,4vw,56px);pointer-events:none;display:flex;justify-content:space-between;gap:24px;text-shadow:0 1px 12px #0009}
+header{top:0;align-items:center;background:linear-gradient(#0b161c70,transparent)}
+header strong{font:600 13px system-ui;letter-spacing:.21em}
+header span,small{font:500 12px system-ui;letter-spacing:.14em;text-transform:uppercase;opacity:.82}
+footer{bottom:0;align-items:flex-end;padding-top:64px;background:linear-gradient(transparent,#08141a99)}
+h1{font:normal clamp(30px,4.6vw,64px)/1 Georgia,serif;letter-spacing:-.04em;margin:8px 0 0;opacity:0}
+h1.in{animation:arrive 1.6s ease forwards}
+@keyframes arrive{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+footer p{margin:0 0 6px;font-size:13px;opacity:.82;text-align:right;line-height:1.7}
+kbd{font:600 11px system-ui;padding:2px 6px;border:1px solid #fff6df66;border-radius:4px;margin:0 1px}
+#error{position:fixed;top:26%;left:50%;transform:translateX(-50%);max-width:80ch;padding:25px;background:#263436;white-space:pre-wrap;font:13px ui-monospace,monospace}#error:empty{display:none}
+#loading{position:fixed;inset:0;z-index:5;display:grid;place-content:center;justify-items:center;gap:16px;padding:24px;text-align:center;background:radial-gradient(120% 90% at 50% 100%,#2a5670 0,#132a3c 45%,#0a141c 100%);transition:opacity .9s ease,visibility 0s .9s}
+.ready #loading{opacity:0;visibility:hidden;pointer-events:none}
+#loading svg{width:min(260px,56vw);overflow:visible;animation:bob 2.4s ease-in-out infinite}
+#loading h2{font:normal clamp(34px,6vw,72px)/1 Georgia,serif;letter-spacing:-.04em;margin:6px 0 0}
+#loading p{margin:0;font:500 12px system-ui;letter-spacing:.18em;text-transform:uppercase;opacity:.78}
+#loading p:last-child{letter-spacing:.04em;text-transform:none;font-size:13px;opacity:.7;line-height:1.9}
+#loading u{display:block;width:min(220px,50vw);height:3px;border-radius:2px;background:#fff6df26;overflow:hidden}
+#loading u b{display:block;width:40%;height:100%;border-radius:2px;background:#ffc45c;animation:slide 1.3s ease-in-out infinite}
+#loading .flame{transform-origin:62px 78px;animation:flick .16s ease-in-out infinite alternate}
+#loading .ear{transform-origin:124px 30px;animation:flap .32s ease-in-out infinite alternate}
+@keyframes bob{50%{transform:translateY(-10px) rotate(-2deg)}}
+@keyframes slide{from{transform:translateX(-110%)}to{transform:translateX(280%)}}
+@keyframes flick{from{transform:scaleX(.82)}to{transform:scaleX(1.12)}}
+@keyframes flap{from{transform:rotate(38deg)}to{transform:rotate(64deg)}}
+@media(max-width:640px){footer{flex-direction:column;align-items:flex-start}footer p{text-align:left}}
+@media(prefers-reduced-motion:reduce){h1.in{animation:none;opacity:1}#loading svg,#loading .flame,#loading .ear,#loading u b{animation:none}#loading u b{width:100%;opacity:.5}}
+</style>
+<canvas id="view" tabindex="0" aria-label="Rufus on a Rocket: Rufus, a black yorkie poo, flying a rocket over an endless landscape. W dives and S climbs, A and D steer, hold Space to boost, drag to look around, click to switch between third and first person."></canvas>
+<header><strong>RUFUS ON A ROCKET</strong><span id="mode">Third person</span></header>
+<footer><div><small id="alt">Altitude</small><h1 id="biome"></h1></div>
+<p><kbd>W</kbd> dive · <kbd>S</kbd> climb · <kbd>A</kbd> <kbd>D</kbd> steer · hold <kbd>Space</kbd> to boost<br>Drag to look around · scroll to zoom · <span id="swap">click to ride first person</span></p></footer>
+<div id="loading" role="status">
+<svg viewBox="0 0 240 130" aria-hidden="true">
+<g class="flame"><path d="M62 78Q22 68 2 78Q22 88 62 78Z" fill="#ffb347"/><path d="M62 78Q38 73 24 78Q38 83 62 78Z" fill="#fff3d0"/></g>
+<path d="M72 64L48 42L88 64ZM72 92L48 114L88 92Z" fill="#b3261e"/>
+<rect x="60" y="62" width="114" height="32" rx="7" fill="#f2efe8"/>
+<path d="M172 62Q214 65 228 78Q214 91 172 94Z" fill="#b3261e"/><rect x="150" y="62" width="9" height="32" fill="#b3261e"/>
+<path d="M98 50Q90 44 88 32" fill="none" stroke="#15151a" stroke-width="6" stroke-linecap="round"/>
+<ellipse cx="112" cy="52" rx="18" ry="14" fill="#15151a"/><path d="M122 56L134 66" stroke="#15151a" stroke-width="7" stroke-linecap="round"/>
+<circle cx="131" cy="35" r="13" fill="#15151a"/><ellipse cx="142" cy="40" rx="8" ry="6" fill="#6d6d72"/><circle cx="149" cy="38" r="2.4" fill="#050505"/>
+<circle cx="136" cy="32" r="2" fill="#050505"/><circle cx="136.7" cy="31.3" r=".6" fill="#fff"/><path d="M143 45q2 6 5 2" fill="#e0707f"/>
+<ellipse class="ear" cx="124" cy="40" rx="5.5" ry="11" fill="#22222a"/>
+</svg>
+<h2>Rufus on a Rocket</h2><p>Warming up the engine</p><u><b></b></u>
+<p><kbd>W</kbd> dive · <kbd>S</kbd> climb · <kbd>A</kbd> <kbd>D</kbd> steer · hold <kbd>Space</kbd> to boost</p>
+</div>
+<p id="error" role="alert"></p>
+<script src="shader.js?v=18"></script><script src="engine.js?v=18"></script><script src="world.js?v=18"></script><script src="pup.js?v=18"></script><script src="game.js?v=18"></script></html>

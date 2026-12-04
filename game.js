@@ -1,0 +1,347 @@
+// Rufus on a Rocket: flight, cameras, day cycle and frame loop.
+(() => {
+  const $ = id => document.getElementById(id);
+  const canvas = $('view'), params = new URLSearchParams(location.search);
+  const ORIGIN = 4096, ATLAS = 256, TEXEL = 160, SPEED = 62, CEILING = 1000, CLEARANCE = 6, DAY = 960;
+  const BOOST = 1.3;   // extra speed at full boost
+  const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
+  const sstep = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+  const mix3 = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+  const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  const unit = v => { const n = Math.hypot(v[0], v[1], v[2]); return [v[0] / n, v[1] / n, v[2] / n]; };
+  const ease = (rate, dt) => 1 - Math.exp(-rate * dt);
+
+  // Sky keyframes: Merlin's Glacier, Amber and Dusk atmospheres, plus night.
+  const SKY = {
+    day: {fog: [.75, .89, .98], zenith: [.12, .28, .58], water: [.035, .15, .23]},
+    amber: {fog: [.98, .59, .35], zenith: [.13, .34, .42], water: [.038, .18, .17]},
+    dusk: {fog: [.57, .33, .45], zenith: [.042, .06, .18], water: [.047, .07, .14]},
+    night: {fog: [.03, .045, .085], zenith: [.006, .01, .03], water: [.012, .022, .045]}
+  };
+  const blendSky = (a, b, t) => ({fog: mix3(a.fog, b.fog, t), zenith: mix3(a.zenith, b.zenith, t), water: mix3(a.water, b.water, t)});
+  // Light and air for a time of day (0..1, mostly daylight) over a given climate.
+  function atmosphere(tod, b) {
+    const u = tod < .72 ? tod / .72 * .5 : .5 + (tod - .72) / .28 * .5;
+    const angle = 2 * Math.PI * u, e = Math.sin(angle) * (u < .5 ? .86 : .6), flat = Math.sqrt(1 - e * e), az = .9 + angle * .5;
+    const sky = e >= .04 ? blendSky(SKY.amber, SKY.day, sstep(.04, .32, e))
+      : e >= -.1 ? blendSky(SKY.dusk, SKY.amber, sstep(-.1, .04, e)) : blendSky(SKY.night, SKY.dusk, sstep(-.28, -.1, e));
+    const daylight = sstep(-.04, .1, e), moonlight = sstep(-.1, -.24, e);
+    const cold = sstep(.3, .15, b.T), tropic = sstep(.55, .8, b.T), dry = b.desert;
+    const tint = (c, t) => [c[0] * t[0], c[1] * t[1], c[2] * t[2]];
+    return {
+      sun: daylight > 0 ? [flat * Math.sin(az), e, flat * Math.cos(az)] : unit([-.5, .62, .6]),
+      sunColor: daylight > 0 ? mix3([3, 1.3, .45], [2.75, 2.5, 2.2], sstep(0, .4, e)).map(c => c * daylight) : [.13 * moonlight, .17 * moonlight, .26 * moonlight],
+      fog: tint(sky.fog, mix3(mix3([1, 1, 1], [1.08, .97, .82], .6 * dry), [.94, .97, 1.02], .5 * cold)),
+      zenith: sky.zenith,
+      water: tint(sky.water, mix3(mix3([1, 1, 1], [.6, 1.25, 1.3], tropic), [.9, .78, .72], cold)),
+      // night · cloud cover · haze density · ground mist, which gathers overnight and burns off as the sun climbs
+      weather: [sstep(.06, -.12, e), clamp(.2 + .55 * b.W - .35 * dry + .25 * cold, .05, .9), 7e-5 * (1 + .5 * dry + cold + .3 * b.W),
+        clamp(.3 + .9 * b.W - dry, 0, 1) * (tod < .36 ? sstep(.34, .1, e) : .35 * sstep(.3, .05, e) + .65 * sstep(.3, 1, (tod - .72) / .28))]
+    };
+  }
+
+  const start = World.find(params.get('biome') || 'countryside') || {x: 0, z: 0};
+  const fly = {x: start.x, z: start.z, y: Number(params.get('alt')) || 150, heading: .6, turn: 0, climb: 0, vy: 0, floor: -1e9, under: -1e9,
+    speed: SPEED, boost: 0};
+  const cam = {first: false, yaw: 0, pitch: .2, dist: 5.5, heading: fly.heading, lookYaw: 0, lookPitch: 0, ground: -1e9};
+  const keys = new Set(), here = {}, force = {};   // force: RocketPup.force.cloud = .9 (or .storm, .mist) overrides the weather, for a look at it
+  let engine, time = 0, last = 0, tod = params.has('tod') ? Number(params.get('tod')) : .035, paused = false;
+
+  // ---- input
+  addEventListener('keydown', e => {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.code.startsWith('Arrow') || e.code === 'Space') e.preventDefault();
+    keys.add(e.code);
+  });
+  addEventListener('keyup', e => keys.delete(e.code));
+  addEventListener('blur', () => keys.clear());
+  function setView(first) {
+    cam.first = first; cam.lookYaw = 0; cam.lookPitch = first ? -.14 : 0;
+    $('mode').textContent = first ? 'First person' : 'Third person';
+    $('swap').textContent = first ? 'click to step back out' : 'click to ride first person';
+  }
+  let drag = null;
+  canvas.onpointerdown = e => { canvas.focus(); canvas.setPointerCapture(e.pointerId); drag = {x: e.clientX, y: e.clientY, travel: 0, at: performance.now()}; };
+  canvas.onpointermove = e => {
+    if (!drag) return;
+    const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+    drag.x = e.clientX; drag.y = e.clientY; drag.travel += Math.abs(dx) + Math.abs(dy);
+    if (cam.first) { cam.lookYaw = clamp(cam.lookYaw - dx * .004, -2.6, 2.6); cam.lookPitch = clamp(cam.lookPitch - dy * .004, -1.1, 1.1); }
+    else { cam.yaw -= dx * .005; cam.pitch = clamp(cam.pitch + dy * .004, -.5, 1.35); }
+  };
+  canvas.onpointerup = canvas.onpointercancel = e => {
+    if (drag && e.type === 'pointerup' && drag.travel < 6 && performance.now() - drag.at < 450) setView(!cam.first);
+    drag = null;
+  };
+  canvas.addEventListener('wheel', e => { e.preventDefault(); cam.dist = clamp(cam.dist * Math.exp(clamp(e.deltaY, -300, 300) * .0015), 3.5, 28); }, {passive: false});
+
+  // ---- biome atlas: rebaked a few rows per frame whenever the flight nears its edge
+  const atlas = {x: 0, z: 0, job: null, a: new Float32Array(ATLAS * ATLAS * 4), b: new Float32Array(ATLAS * ATLAS * 4), c: new Float32Array(ATLAS * ATLAS * 4)};
+  function bakeAtlas(budget) {
+    if (!atlas.job) {
+      if (atlas.ready && Math.hypot(fly.x - atlas.x, fly.z - atlas.z) < 3000) return;
+      atlas.job = {cx: Math.round(fly.x / TEXEL) * TEXEL, cz: Math.round(fly.z / TEXEL) * TEXEL, row: 0};
+    }
+    if (!World.bake(atlas.job, ATLAS, TEXEL, atlas.a, atlas.b, atlas.c, budget)) return;
+    engine.field('macroA', 0, ATLAS, atlas.a); engine.field('macroB', 1, ATLAS, atlas.b); engine.field('macroC', 2, ATLAS, atlas.c);
+    atlas.x = atlas.job.cx; atlas.z = atlas.job.cz; atlas.job = null; atlas.ready = true;
+  }
+
+  // ---- collision probe: the shader reports the height of everything ahead
+  const LOOK = 48, AHEAD = Array.from({length: LOOK}, (_, i) => 40 * (1.045 ** i - 1));   // metres ahead, out to 280
+  function onProbe(bytes) {
+    const height = k => (bytes[k] * 256 + bytes[k + 1]) / 65535 * 2200 - 200;
+    let floor = -1e9, under = -1e9;
+    for (let j = 0; j < 8; j++) for (let i = 0; i < LOOK; i++) {
+      const h = height((j * LOOK + i) * 4);
+      floor = Math.max(floor, h + CLEARANCE - .9 * Math.max(AHEAD[i] - 5 * fly.speed / SPEED, 0));   // rise early enough to clear what is coming; the answer is a frame or two old
+      if (i < 3) under = Math.max(under, h);
+    }
+    fly.floor = floor; fly.under = under; cam.ground = height(8 * LOOK * 4);
+  }
+
+  // Towers are too tall to dodge at the last moment, so over a dense city the floor follows most of
+  // the skyline, read from the climate atlas along the curve being flown. The probe handles the rest.
+  const spot = {}, towers = u => { const c = sstep(.75, 1, u); return 9 + 31 * sstep(.5, .75, u) + 170 * c * c; };
+  function skyline() {
+    let top = -1e9;
+    for (const d of [0, 50, 110, 180, 260]) for (const side of d ? [-.35, 0, .35] : [0]) {
+      const a = fly.heading - fly.turn * .55 * d / (2 * fly.speed) + side;
+      World.sample(fly.x + Math.sin(a) * d, fly.z + Math.cos(a) * d, spot);
+      if (spot.urban > .5) top = Math.max(top, spot.elev + .72 * towers(spot.urban) + 10 - .5 * d);
+    }
+    return top;
+  }
+
+  // ---- what the air carries: snow, rain, petals, pollen, leaves, sand, spray and fireflies, each
+  // thicker or thinner with the country below, the weather, the hour and the height flown
+  const specks = new Float32Array(8), carried = [0, 0, 0], WIND = [.8944272, .4472136], flock = [100, 0, 0];
+  const FALL = [1.4, 9, .35, -.05, .9, .1, -.4, 0], BLOW = [3, 2, 2.5, 1.5, 3, 11, 6, .3];   // metres a second downward and downwind
+  function carry(dt, air, agl) {
+    const cold = sstep(.3, .15, here.T), night = air.weather[0], cloud = air.weather[1], land = sstep(-.02, .03, here.s);
+    const rain = air.rain * (1 - cold), dry = 1 - rain, low = h => Math.exp(-Math.max(agl, 0) / h);
+    const want = [
+      cold * (.3 + .4 * cloud + .5 * air.rain),
+      .9 * rain,
+      .45 * here.meadow * (1 - night) * dry * low(70),
+      .3 * land * here.lush * (1 - night) * dry * (1 - cold) * low(90),
+      .35 * here.forest * (1 - cold) * dry * low(60),
+      .8 * here.desert * low(30),
+      .7 * (1 - land) * (1 - cold) * low(9),
+      .6 * night * land * here.lush * (1 - cold) * dry * low(45)
+    ];
+    let sum = 0, fall = 0, blow = 0;
+    for (let i = 0; i < 8; i++) { specks[i] += (want[i] - specks[i]) * ease(.6, dt); sum += specks[i]; fall += specks[i] * FALL[i]; blow += specks[i] * BLOW[i]; }
+    if (sum > 1e-4) { fall /= sum; blow /= sum; }
+    const v = [WIND[0] * blow, -fall, WIND[1] * blow];
+    for (let i = 0; i < 3; i++) carried[i] = (carried[i] + v[i] * dt) % 512;
+    return v;
+  }
+
+  // ---- storms: rain falls where the broadest swell of the cloud cover peaks (the shader draws the
+  // same field), and lightning strikes somewhere in it every few seconds
+  const lattice = (ix, iz) => { let h = (Math.imul(ix, 374761393) + Math.imul(iz, 668265263)) >>> 0; h = Math.imul(h ^ (h >>> 13), 1274126177) >>> 0; return ((h ^ (h >>> 16)) >>> 8) * 5.9604645e-8; };
+  function stormAt(x, z) {
+    const X = (x - time * 10 * WIND[0]) / 4096, Z = (z - time * 10 * WIND[1]) / 4096, ix = Math.floor(X), iz = Math.floor(Z);
+    const q = f => f * f * f * (f * (f * 6 - 15) + 10), u = q(X - ix), v = q(Z - iz);
+    const a = lattice(ix, iz), b = lattice(ix + 1, iz), c = lattice(ix, iz + 1), d = lattice(ix + 1, iz + 1);
+    return sstep(.6, .78, a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v);
+  }
+  const strike = {x: 0, z: 0, seed: 0, age: 9, wait: 2}, bolt = [0, 0, 0];
+  function lightning(dt, stormy, ox, oz) {
+    strike.age += dt;
+    if ((strike.wait -= dt) < 0 && stormy > .05) {
+      strike.wait = .5;                                                   // nothing found: look again shortly
+      for (let i = 0; i < 8; i++) {                                        // mostly ahead, where it will be seen
+        const a = cam.heading + cam.yaw + (Math.random() - .5) * (i < 5 ? 1.6 : 6.28), r = 350 + 3200 * Math.sqrt(Math.random());
+        const x = fly.x + Math.sin(a) * r, z = fly.z + Math.cos(a) * r;
+        if (stormy * stormAt(x, z) > .45) { strike.x = x; strike.z = z; strike.seed = Math.random() * 90; strike.age = 0; strike.wait = 1.5 + 7 * Math.random(); break; }
+      }
+    }
+    const t = strike.age;                                                  // a stroke and two fainter return strokes
+    bolt[0] = strike.x - ox; bolt[1] = strike.z - oz; bolt[2] = strike.seed;
+    return t > 1 ? 0 : Math.exp(-11 * t) + (t > .14 ? .75 * Math.exp(-15 * (t - .14)) : 0) + (t > .3 ? .5 * Math.exp(-12 * (t - .3)) : 0);
+  }
+
+  // ---- Rufus's face and tail: he blinks every few seconds, and his tongue comes out for a while and goes
+  // back in. Boosting excites him: the tongue hangs right out and the tail wags twice as fast.
+  const face = {blink: 0, wink: 3, lick: 1, out: 1, swap: 4, wag: 0};
+  function expression(dt) {
+    if ((face.wink -= dt) < -.17) face.wink = Math.random() < .2 ? .14 : 1.5 + 4.5 * Math.random();   // now and then twice in a row
+    const t = -face.wink;
+    face.blink = t < 0 ? 0 : t < .05 ? t / .05 : t < .09 ? 1 : Math.max(0, 1 - (t - .09) / .08);
+    if ((face.swap -= dt) < 0) { face.out = 1 - face.out; face.swap = face.out ? 3 + 7 * Math.random() : .8 + 2.2 * Math.random(); }
+    face.lick += ((fly.boost > .3 ? 1.35 : face.out) - face.lick) * ease(9, dt);
+    face.wag = (face.wag + dt * 10 * (1 + fly.boost)) % (2000 * Math.PI);
+  }
+
+  // ---- heads-up display
+  let shown = '', pending = '', pendingFor = 0, hudAt = 0;
+  function hud(dt) {
+    const key = World.biome(here);
+    if (key !== pending) { pending = key; pendingFor = 0; }
+    pendingFor += dt;
+    if (pending !== shown && (pendingFor > 2 || !shown)) {
+      shown = pending;
+      const label = $('biome');
+      label.classList.remove('in'); void label.offsetWidth;
+      label.textContent = World.names[shown]; label.classList.add('in');
+    }
+    if ((hudAt += dt) > .25) { hudAt = 0; $('alt').textContent = 'Altitude ' + Math.round(fly.y) + ' m · ' + Math.round(fly.speed * 3.6) + ' km/h'; }
+  }
+
+  // ---- resolution governor: the scene is drawn at whatever share of the screen's pixels keeps the
+  // GPU busy for about three quarters of each frame (the browser needs the rest to put the page on screen); the temporal pipeline turns that into a full-size
+  // picture. A lightly loaded GPU slows its own clock until it looks about 70% busy anyway, so a
+  // reading in that band says only "not too much": the scene is then nudged up until the reading
+  // climbs. Frames that arrive late overrule the timer, and the size that caused them is avoided for a while.
+  let scale = .4, interval = 1 / 60, heat = 0, settle = 0, late = 0, cap = 1, holdOff = 0, calm = 0, warm = 4;
+  function govern(dt) {
+    if (dt > .25) { late = 0; cap = 1; return; }                        // a stall (the window was hidden), not a slow frame
+    if ((warm -= dt) > 0) return;                                       // the first frames wait on shaders and the atlas
+    late += ((dt > interval * 1.45 ? 1 : 0) - late) * .04;
+    settle += dt; holdOff -= dt; calm += dt; cap = Math.min(1, cap + dt * .004);
+    const ms = engine.gpuTime();
+    if (ms !== null && settle > .15) heat += (ms - heat) * (heat ? .12 : 1);   // the frames right after a change of size pay for new buffers
+    if (settle < .5) return;
+    const busy = heat / (1000 * interval);                              // share of the frame the GPU spends drawing
+    let next = scale;
+    if (late > .1) { next = scale * .9; cap = next; late = 0; holdOff = 3; }
+    else if (heat && busy > .84) { next = scale * Math.max(.75, Math.sqrt(.76 / busy)); holdOff = 1.5; }
+    else if (holdOff <= 0 && (!heat || busy < .64)) next = Math.min(scale * Math.min(1.06, Math.sqrt(.74 / Math.max(busy, .1))), cap);
+    else if (holdOff <= 0 && busy < .76 && calm > (busy < .71 ? 1.5 : 5)) next = Math.min(scale * 1.03, cap);
+    next = clamp(next, .22, 1);
+    if (next !== scale) { heat *= (next / scale) ** 2; scale = next; settle = 0; calm = 0; }
+  }
+
+  // Fast displays are paced down to about 60 frames a second: the pixels are worth more than the extra frames.
+  const beats = []; let every = 1, beat = 0, lastBeat = 0;
+  function pace(now) {
+    const gap = (now - lastBeat) / 1000; lastBeat = now;
+    if (gap > .002 && gap < .05) beats.push(gap);
+    if (beats.length >= 48) {
+      const refresh = beats.sort((a, b) => a - b)[8]; beats.length = 0;
+      every = Math.max(1, Math.round(.0155 / refresh)); interval = refresh * every;
+    }
+    return ++beat % every === 0;
+  }
+
+  const originK = new Int32Array(2), flag = [new Int32Array([0]), new Int32Array([1])], riderRot = new Float32Array(9);
+  let drawn = 0;
+  function frame(now) {
+    requestAnimationFrame(frame);
+    if (!pace(now)) return;
+    const elapsed = (now - last) / 1000 || .016; last = now;
+    if (paused) return;
+    tick(Math.min(.05, elapsed));
+    if (++drawn === 8) document.body.classList.add('ready');             // the picture has settled: lift the loading screen
+    govern(elapsed);
+  }
+  function tick(dt) {
+    time += dt; tod = (tod + dt / DAY) % 1;
+
+    // flight: W pushes the nose down and S pulls it up, A/D bank and turn; the floor rises ahead of obstacles
+    const key = (...codes) => codes.some(c => keys.has(c)) ? 1 : 0;
+    fly.turn += (key('KeyD', 'ArrowRight') - key('KeyA', 'ArrowLeft') - fly.turn) * ease(3, dt);
+    let want = (key('KeyS', 'ArrowDown') - key('KeyW', 'ArrowUp')) * 30;
+    if (want > 0) want *= clamp((CEILING - fly.y) / 80, 0, 1);
+    fly.climb += (want - fly.climb) * ease(2.5, dt);
+    fly.heading -= fly.turn * .55 * dt;
+    const before = fly.y;
+    fly.y += fly.climb * dt;
+    const floor = Math.max(fly.floor, skyline());
+    if (fly.y < floor) { fly.y += (floor - fly.y) * ease(25, dt); fly.climb = Math.max(fly.climb, 0); }
+    fly.y = Math.max(Math.min(fly.y, CEILING), fly.under + 2.5);
+    fly.vy += ((fly.y - before) / dt - fly.vy) * ease(4, dt);
+    // boost: Space opens the throttle for as long as it is held
+    const burning = keys.has('Space');
+    fly.boost += ((burning ? 1 : 0) - fly.boost) * ease(burning ? 3 : 1.6, dt);
+    fly.speed = SPEED * (1 + BOOST * fly.boost);
+    fly.x += Math.sin(fly.heading) * fly.speed * dt; fly.z += Math.cos(fly.heading) * fly.speed * dt;
+
+    // floating origin and rider frame (L left, U up, F forward)
+    originK[0] = Math.round(fly.x / ORIGIN); originK[1] = Math.round(fly.z / ORIGIN);
+    const ox = originK[0] * ORIGIN, oz = originK[1] * ORIGIN;
+    const pitch = Math.atan2(fly.vy, fly.speed) * .9, roll = fly.turn * .6 + .03 * Math.sin(time * 1.3);
+    const F = [Math.sin(fly.heading) * Math.cos(pitch), Math.sin(pitch), Math.cos(fly.heading) * Math.cos(pitch)];
+    const L0 = [Math.cos(fly.heading), 0, -Math.sin(fly.heading)], U0 = cross(F, L0);
+    const L = L0.map((v, i) => v * Math.cos(roll) + U0[i] * Math.sin(roll)), U = U0.map((v, i) => v * Math.cos(roll) - L0[i] * Math.sin(roll));
+    riderRot.set([...L, ...U, ...F]);
+    const rider = [fly.x - ox, fly.y + .12 * Math.sin(time * .9), fly.z - oz];
+    const at = (l, u, f) => rider.map((v, i) => v + L[i] * l + U[i] * u + F[i] * f);
+
+    // camera: orbit the rider, or ride along at the dog's eye
+    cam.heading += Math.atan2(Math.sin(fly.heading - cam.heading), Math.cos(fly.heading - cam.heading)) * ease(3.5, dt);
+    let eye, target, up = [0, 1, 0];
+    if (cam.first) {
+      const cp = Math.cos(cam.lookPitch), d = [Math.sin(cam.lookYaw) * cp, Math.sin(cam.lookPitch), Math.cos(cam.lookYaw) * cp];
+      eye = at(0, 1.1, .16);
+      target = eye.map((v, i) => v + L[i] * d[0] + U[i] * d[1] + F[i] * d[2]);
+      up = unit([U[0] * .75, U[1] * .75 + .25, U[2] * .75]);
+    } else {
+      const a = cam.heading + cam.yaw, cp = Math.cos(cam.pitch);
+      target = [rider[0], rider[1] + .55, rider[2]];
+      const dist = cam.dist * (1 + .16 * fly.boost);                      // the rocket pulls away from the camera under boost
+      eye = [target[0] - Math.sin(a) * cp * dist, target[1] + Math.sin(cam.pitch) * dist, target[2] - Math.cos(a) * cp * dist];
+      eye[1] = Math.max(eye[1], cam.ground + 1.5, 1);
+    }
+
+    const rumble = .004 * fly.boost * (cam.first ? 1 : cam.dist);        // the engine shakes the view a little
+    target = target.map((v, i) => v + rumble * (L[i] * Math.sin(time * 71) + U[i] * Math.sin(time * 93 + 1)));
+
+    bakeAtlas(4);
+    World.sample(fly.x, fly.z, here);
+    const air = atmosphere(tod, here);
+    if (force.cloud !== undefined) air.weather[1] = force.cloud;
+    if (force.mist !== undefined) air.weather[3] = force.mist;
+    const stormy = force.storm !== undefined ? force.storm : sstep(.2, .5, air.weather[1]);
+    air.rain = stormy * stormAt(fly.x, fly.z);
+    const flash = lightning(dt, stormy, ox, oz);
+    const wafted = carry(dt, air, fly.y - fly.under);
+    expression(dt);
+    // birds keep near the rocket's height, well clear of the ground, and stay down at night, in the cold and in the rain
+    const ground = Math.max(here.elev, 0), roost = clamp(fly.y - 45, ground + 45, ground + 320);
+    flock[0] += (roost - flock[0]) * (Math.abs(roost - flock[0]) > 250 ? 1 : ease(.25, dt));
+    flock[1] = .6 * (1 - air.weather[0]) * (1 - .6 * sstep(.3, .15, here.T)) * (1 - .6 * here.desert) * (1 - air.rain);
+    flock[2] = .1 + .8 * (1 - sstep(-.02, .03, here.s));                 // gulls over the sea
+    const past = [Math.sin(fly.heading) * fly.speed, fly.vy, Math.cos(fly.heading) * fly.speed].map((v, i) => (wafted[i] - v) * .0028);   // a speck's travel past the camera in one exposure
+    const shared = {originK, macro: [atlas.x - ox, atlas.z - oz, 1 / (ATLAS * TEXEL)]};
+    engine.probe(LOOK, 9, {...shared, probe: flag[1], probeP: [rider[0], rider[2], Math.sin(fly.heading), Math.cos(fly.heading)],
+      probeK: -fly.turn * .55 / (2 * fly.speed), probeC: [eye[0], eye[2]]}, onProbe);
+    engine.draw({eye, target, up, zoom: 1.9 - .34 * fly.boost, origin: [ox, oz], mover: {pos: rider, rot: riderRot}, shutter: .3 + .45 * fly.boost},
+      air, time, scale, {...shared, probe: flag[0], sunColor: air.sunColor, weather: air.weather,
+        riderPos: rider, riderRot, fpv: cam.first ? 1 : 0, boost: fly.boost, stormy, bolt, flash, blink: face.blink, lick: face.lick, wag: face.wag,
+        flurry: specks.subarray(0, 4), flurry2: specks.subarray(4), drift: carried, streak: past, bend: -fly.turn * .55 / (2 * fly.speed), flock});
+    hud(dt);
+  }
+
+  function launch() {
+    try {
+      engine = Merlin.renderer(canvas, rocketPup(), {shader: MerlinWorldShader, effects: MerlinWorldEffects, temporal: true});
+      atlas.ready = false; atlas.job = null;
+      bakeAtlas(Infinity);
+      requestAnimationFrame(frame);
+    } catch (error) { $('error').textContent = error.message; document.body.classList.add('ready'); }
+  }
+  canvas.addEventListener('webglcontextlost', e => e.preventDefault());
+  canvas.addEventListener('webglcontextrestored', () => location.reload());
+  requestAnimationFrame(() => requestAnimationFrame(launch));           // let the loading screen reach the display before the shaders compile
+
+  // Console handle for exploring: RocketPup.go('city'), RocketPup.time(.7), RocketPup.fly.y = 300
+  window.RocketPup = {
+    fly, cam, specks, force, strike, stormAt, face, biomes: Object.keys(World.names),
+    go(biome) { const p = World.find(biome, fly.x, fly.z); if (p) { fly.x = p.x; fly.z = p.z; fly.floor = fly.under = -1e9; } return p; },
+    time(t) { if (t !== undefined) tod = t; return tod; },
+    pause(on = !paused) { paused = on; return paused; },
+    // Advance n frames by hand and report the average GPU milliseconds per frame; adapt lets the resolution governor run.
+    step(n = 1, dt = 1 / 60, adapt = false) {
+      const gl = canvas.getContext('webgl2'), t0 = performance.now();
+      for (let i = 0; i < n; i++) { tick(dt); if (adapt) govern(interval); }
+      gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));   // wait for the GPU
+      return (performance.now() - t0) / n;
+    },
+    get scale() { return scale; }, set scale(v) { scale = v; },
+    get clock() { return time; }, get flock() { return flock; },
+    get gpu() { return {ms: heat, frame: 1000 * interval, every, late, cap}; }   // what the governor is working from
+  };
+})();
