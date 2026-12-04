@@ -4,10 +4,12 @@
 // latitude, so the land has the right shape but not the real land cover. The planet is a miniature:
 // one metre of the game is MINI real metres in every direction, which keeps slopes true, fits the
 // highest ranges under the flight ceiling and makes a continent crossable in an evening.
+// One place is the exception: San Francisco is flown at full size, with every building and street
+// where the city's own survey puts it (tools/bake-city.js bakes the survey into the maps in sf/).
 // It offers the same interface as world.js; index.html loads one or the other.
 const World = (() => {
   const params = new URLSearchParams(location.search);
-  const MINI = 5, ZOOM = 9, R = 6378137, CIRC = 2 * Math.PI * R, ACROSS = 2 ** ZOOM, N = 256 * ACROSS, RAD = Math.PI / 180;
+  const R = 6378137, CIRC = 2 * Math.PI * R, RAD = Math.PI / 180;
   const SOURCE = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/';
   const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
   const sstep = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
@@ -33,12 +35,14 @@ const World = (() => {
     hawaii: {name: 'Hawaii', lat: 19.75, lon: -154.92, heading: 4.8},
     rio: {name: 'Rio de Janeiro', lat: -23.06, lon: -43.15, heading: 0},
     fjords: {name: 'Norwegian Fjords', lat: 61.05, lon: 5.2, heading: 1.4},
-    bay: {name: 'San Francisco Bay', lat: 37.80, lon: -122.62, heading: 1.57}
+    bay: {name: 'San Francisco Bay', lat: 37.80, lon: -122.62, heading: 1.57},
+    sf: {name: 'San Francisco · full size', lat: 37.806, lon: -122.378, heading: 4.0, mini: 1, city: 'sf'}   // mini: real metres to the game's metre · city: the folder of a surveyed city
   };
   const chosen = params.get('at') in PLACES ? params.get('at') : 'alps';
   const place = params.has('lat') && params.has('lon')
     ? {name: 'Earth', lat: clamp(Number(params.get('lat')) || 0, -78, 78), lon: Number(params.get('lon')) || 0, heading: Number(params.get('heading')) || 0}
     : PLACES[chosen];
+  const MINI = place.mini || 5, ZOOM = MINI === 1 ? 11 : 9, ACROSS = 2 ** ZOOM, N = 256 * ACROSS;
 
   // The map is flat (Web Mercator), scaled so that distances are right at the latitude the flight began.
   // x runs east and z north, both from the starting point.
@@ -110,7 +114,7 @@ const World = (() => {
     [45.188, 5.724, 800], [36.17, -115.14, 1400], [33.45, -112.07, 1600], [35.2, -111.65, 500], [34.05, -118.24, 1700], [37.775, -122.42, 1100], [37.8, -122.27, 900], [37.34, -121.89, 1300],
     [36.74, -119.79, 1000], [21.31, -157.86, 900], [19.72, -155.08, 450], [35.68, 139.69, 1700], [35.44, 139.64, 1300], [34.98, 138.38, 800], [35.1, 138.86, 500], [-22.91, -43.2, 1500],
     [-22.88, -43.1, 800], [-23.55, -46.63, 1700], [60.39, 5.32, 700], [59.91, 10.75, 1000], [47.61, -122.33, 1300], [49.28, -123.12, 1200], [39.74, -104.99, 1400], [40.71, -74, 1700],
-    [51.51, -.13, 1700], [48.86, 2.35, 1700], [41.9, 12.5, 1400], [-33.92, 18.42, 1100], [-33.87, 151.21, 1500]].map(([lat, lon, r]) => ({...spot(lat, lon), r}));
+    [51.51, -.13, 1700], [48.86, 2.35, 1700], [41.9, 12.5, 1400], [-33.92, 18.42, 1100], [-33.87, 151.21, 1500]].map(([lat, lon, r]) => ({...spot(lat, lon), r: MINI === 1 ? 2.5 * r : r}));
   // Villages stand at scattered sites on level ground, as in the invented world.
   const sites = new Map();
   function village(ix, iz) {
@@ -141,6 +145,39 @@ const World = (() => {
       if (v) u = Math.max(u, .58 * sstep(1, .25, Math.hypot(x - v.x, z - v.z) / v.r));
     }
     return u;
+  }
+
+  // ---- a surveyed city: its real walls, roofs and streets go to the shader as two pictures; the coarse
+  // one is also read here, for where the buildings stand and how much open ground lies between them.
+  let city = null, cover = null;
+  const picture = src => fetch(src).then(r => r.ok ? r.blob() : Promise.reject(new Error(src))).then(b => createImageBitmap(b, {colorSpaceConversion: 'none', premultiplyAlpha: 'none'}));
+  const surveyed = !place.city ? Promise.resolve() : fetch(place.city + '/city.json').then(r => r.json()).then(async m => {
+    const [map, top] = await Promise.all([picture(place.city + '/' + m.map), picture(place.city + '/' + m.top)]);
+    const corner = spot(m.south, m.west), perMetre = MINI * m.scale / K / m.metres;     // the pictures' scale is true at their own latitude
+    const read = Object.assign(document.createElement('canvas'), {width: top.width, height: top.height}).getContext('2d');
+    read.drawImage(top, 0, 0);
+    cover = {w: top.width, h: top.height, data: read.getImageData(0, 0, top.width, top.height).data, per: perMetre / 4};
+    names.city = m.name;
+    city = {x: corner.x, z: corner.z, perMetre, map, top};
+    stamp++;
+  }).catch(() => {});
+  // Inside the survey nothing is invented: no formula town, farms or dunes, and level ground under the streets.
+  // Trees fill the open ground (parks densely, back gardens thinly).
+  function survey(x, z, o, land) {
+    const u = (x - city.x) * cover.per, v = (z - city.z) * cover.per;      // in the coarse picture's 16 m cells
+    if (u < -15 || v < -15 || u > cover.w + 15 || v > cover.h + 15) return;
+    let open = 0, built = 0;
+    for (let j = -2; j <= 2; j++) for (let i = -2; i <= 2; i++) {
+      const cx = Math.floor(u) + i, cz = Math.floor(v) + j;
+      if (cx < 0 || cz < 0 || cx >= cover.w || cz >= cover.h) { open += .4; continue; }
+      const k = (cz * cover.w + cx) * 4;
+      open += cover.data[k + 1] / 255; built = Math.max(built, cover.data[k + 2]);
+    }
+    o.urban = o.farm = o.meadow = o.desert = 0;
+    o.forest = land * (.1 + .75 * sstep(.5, .95, open / 25) * sstep(3, 9, o.h));
+    o.T = Math.min(o.T, .655);                                             // few palms
+    o.rug = land ? 0 : .003;
+    o.city = built > 0;
   }
 
   // Everything the shader needs at one point (the fields are those of world.js).
@@ -175,6 +212,8 @@ const World = (() => {
     o.lush = clamp(.12 + .62 * o.W - .4 * o.desert + .88 * o.meadow, 0, 1);
     o.rug = land ? (.014 + .22 * sstep(.12, .55, slope)) * (1 - .8 * sstep(.05, .3, o.urban)) * (1 - .5 * o.farm) : .003;   // fine relief below what the tiles resolve
     o.elev = land ? Math.max(h / MINI, .6) : Math.min(h / MINI, -5);
+    o.city = false;
+    if (city) survey(x, z, o, land);
     return o;
   }
 
@@ -203,7 +242,7 @@ const World = (() => {
   };
   function biome(o) {
     if (o.h <= .5) return 'ocean';
-    if (o.urban > .68) return 'city';
+    if (o.urban > .68 || o.city) return 'city';
     if (o.urban > .25) return 'town';
     if (o.mtn > .35) return o.frozen ? 'peaks' : 'mountains';
     if (o.desert > .5) return 'desert';
@@ -226,7 +265,7 @@ const World = (() => {
 
   // ---- the page: where the flight is, where else it could go, and whose data this is
   const start = {x: 0, z: 0, heading: place.heading, alt: 150};
-  const ready = Promise.race([gather(0, 0, 24000), new Promise(done => setTimeout(done, 9000))]).then(() => {
+  const ready = Promise.race([Promise.all([gather(0, 0, 24000), surveyed]), new Promise(done => setTimeout(done, 9000))]).then(() => {
     const h = height(0, 0);
     start.alt = (h === h ? Math.max(h, 0) / MINI : 0) + 170;
   });
@@ -242,7 +281,7 @@ const World = (() => {
     document.querySelector('footer div').prepend(where);
     const credit = document.createElement('small');
     credit.className = 'credit';
-    credit.innerHTML = 'Prototype · the planet at 1:' + MINI + ' · elevation: <a href="https://registry.opendata.aws/terrain-tiles/" target="_blank" rel="noopener">Terrain Tiles</a> (Mapzen, AWS Open Data)';
+    credit.innerHTML = 'Prototype · ' + (place.city ? 'San Francisco at full size · buildings and streets: <a href="https://data.sf.gov/" target="_blank" rel="noopener">DataSF</a> (City and County of San Francisco)' : 'the planet at 1:' + MINI) + ' · elevation: <a href="https://registry.opendata.aws/terrain-tiles/" target="_blank" rel="noopener">Terrain Tiles</a> (Mapzen, AWS Open Data)';
     document.querySelector('footer p').append(document.createElement('br'), credit);
     setInterval(() => {
       const f = window.RocketPup && RocketPup.fly;
@@ -252,5 +291,5 @@ const World = (() => {
     }, 500);
   }
 
-  return {sample, bake, biome, names, find, start, ready, atlas: 512, texel: 80, mini: MINI, latitude, longitude, spot, height, get stamp() { return stamp; }};
+  return {sample, bake, biome, names, find, start, ready, atlas: 512, texel: 80, mini: MINI, latitude, longitude, spot, height, get stamp() { return stamp; }, get city() { return city; }};
 })();

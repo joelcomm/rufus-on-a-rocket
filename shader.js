@@ -17,6 +17,8 @@ uniform ivec2 originK;
 uniform sampler2D macroA,macroB,macroC; // A: elevation, ruggedness, urban (negative beside a river), temperature · B: desert, farm, forest, lushness
                                         // C: metres to the nearest river, half its width, rainfall, mountains
 uniform vec3 macro;              // atlas centre (xz) and 1/extent
+uniform sampler2D cityMap,cityTop; // a surveyed city, where the world has one: walls, roofs and kerbs · the tallest roofs around
+uniform vec4 city;               // its south-west corner (xz) and texels per metre (0: no city)
 uniform vec4 weather;            // night, cloud cover, haze density, ground mist
 uniform vec3 bolt;               // lightning: where it strikes (xz) and a seed
 uniform float flash;             // how brightly it is lit, 0 when dark
@@ -67,6 +69,43 @@ vec4 mB(vec2 l){return atlas(macroB,l);}
 vec4 mC(vec2 l){return atlas(macroC,l);}
 bool inRiver(vec2 l,float margin){vec4 C=mC(l);return abs(C.r)<C.g+margin&&C.g>1.;}
 
+// ---------------------------------------------------------------- the surveyed city
+// A real city comes from a survey, not the formula (tools/bake-city.js): a map of 4 m texels holding
+// the distance to the nearest outside wall (negative indoors), the height above the sea of the nearest
+// roof and the distance to the kerb, and a coarser map of the tallest roofs around, which lets a ray
+// cross the air above the rooftops in long strides.
+float clearance,lift,need=-1e9;
+vec2 cityAt(vec2 l){return (l-city.xy)*city.z;} // in texels
+bool cityHas(vec2 cu){return city.z>0.&&all(greaterThan(cu,vec2(2)))&&all(lessThan(cu,vec2(textureSize(cityMap,0))-2.));}
+float cityWall(vec2 cu){return (textureLod(cityMap,cu/vec2(textureSize(cityMap,0)),0.).r*255.-128.)*.125;}
+float cityRoof(vec2 cu){vec2 c=floor(texelFetch(cityMap,ivec2(cu),0).gb*255.+.5);return .5*(c.x+256.*floor(c.y/64.));}
+float cityKerb(vec2 cu){vec2 x=cu-.5,fl=floor(x),f=x-fl;ivec2 i=ivec2(fl);
+ vec4 v=floor(vec4(texelFetch(cityMap,i,0).b,texelFetch(cityMap,i+ivec2(1,0),0).b,texelFetch(cityMap,i+ivec2(0,1),0).b,texelFetch(cityMap,i+ivec2(1,1),0).b)*255.+.5);
+ v-=64.*floor(v/64.);return (mix(mix(v.x,v.y,f.x),mix(v.z,v.w,f.x),f.y)-32.)*.5;}
+bool cityIn(vec3 p){vec2 cu=cityAt(p.xz);return cityHas(cu)&&cityWall(cu)<0.&&p.y<cityRoof(cu);}
+// Nothing grows or stands in a building or a street. room: how far the nearest wall is.
+bool cityBars(vec2 l,out float room){vec2 cu=cityAt(l);room=1e9;if(!cityHas(cu))return false;room=cityWall(cu);return room<1.8||cityKerb(cu)<.5;}
+// How far a ray may go before it could meet a building; hit is 2 on contact (the distance returned is
+// then how deep it is in). Buildings are upright prisms, so a ray above every roof within 128 m, or
+// within 16 m, is safe until it sinks to that height or leaves that neighbourhood.
+float cityStep(vec3 p,vec3 rd,float tol,out int hit){
+ hit=0;vec2 cu=cityAt(p.xz),sz=vec2(textureSize(cityMap,0));float hl=max(length(rd.xz),1e-4);
+ if(any(lessThan(cu,vec2(2)))||any(greaterThan(cu,sz-2.))){ // outside the map: as far as its edge
+  vec2 dir=rd.xz*city.z;dir=mix(dir,vec2(1e-6),lessThan(abs(dir),vec2(1e-6)));
+  vec2 ta=(2.-cu)/dir,tb=(sz-2.-cu)/dir;float tn=max(min(ta.x,tb.x),min(ta.y,tb.y)),tf=min(max(ta.x,tb.x),max(ta.y,tb.y));
+  return tf<0.||tn>tf?1e9:max(tn,0.)+.1;}
+ vec3 m=texelFetch(cityTop,ivec2(cu*.25),0).rgb*510.;
+ float o=p.y-m.b;
+ if(o>0.)return min(rd.y<0.?o/-rd.y:1e9,120./hl)+.02;
+ o=p.y-m.r;
+ if(o>0.)return min(rd.y<0.?o/-rd.y:1e9,13./hl)+.02;
+ float s=cityWall(cu);
+ if(s>tol){clearance=min(clearance,s);return max(.9*s,.3)/hl;}
+ o=p.y-cityRoof(cu);
+ if(o<tol){hit=2;return max(s,o);}
+ clearance=min(clearance,o);
+ return max(min(rd.y<0.?o/-rd.y:1e9,2./hl),.05);} // over a roof, but a taller neighbour may be a step away
+
 // ---------------------------------------------------------------- terrain
 // Eroded fractal relief. Each octave turns 26.6 degrees and shrinks by sqrt(5) through an integer
 // matrix, so the lattice origin can be carried exactly. fo is a fractional octave count.
@@ -105,6 +144,7 @@ bool treeAt(vec2 l,vec4 A,vec4 B,float g,float t,out Tree tr){
  tr.q=tr.f-mix(vec2(rad),vec2(1.-rad),r.zw)*tr.cell;tr.rad=rad*tr.cell;
  if(A.b<-.02&&inRiver(l-tr.q,3.))return false;
  tr.h=(con?12.+10.*r.y:palm?8.+4.5*r.y:6.5+5.*r.y)*smoothstep(TREEFAR,TREEFAR*.7,t);
+ if(city.z>0.){float room;if(cityBars(l-tr.q,room))return false;float k=clamp(room/12.,.3,1.);tr.rad*=k;tr.h*=.4+.6*k;} // street trees are small
  tr.size=r.y;tr.tint=r.w;
  // each tree leans downwind and rocks as the gusts roll through, at its own pace
  float ph=(2.*cb.x+cb.y)*.0490874-clock*1.3+TAU*r.w;
@@ -150,7 +190,8 @@ bool propAt(vec2 l,vec4 A,vec4 B,float g,float t,out Prop pr){
  pr.tint=r.w;
  vec2 q=l-(fl+.3+.4*fract(r.zw*vec2(13.7,7.3)))*8.;
  pr.q=vec3(spin(TAU*r.w)*q,0.).xzy;
- return r.x<scatter(A,B,g)&&!(A.b<-.02&&inRiver(l-q,2.));}
+ float room;
+ return r.x<scatter(A,B,g)&&!(A.b<-.02&&inRiver(l-q,2.))&&!(city.z>0.&&cityBars(l-q,room));}
 // v: metres from the foot of the prop
 float propDist(vec3 v,Prop pr){float s=pr.s;
  if(pr.kind<.5)return .6*(length(vec3(v.x,(v.y-.2*s)*1.45,v.z*1.15))-s+.3*s*(n3(v*1.6/s+31.*pr.tint)-.5));
@@ -196,7 +237,6 @@ float lotDist(vec3 p,Lot b){
 // clearance is the distance to the nearest tree or building, lift the height above the ground.
 // The relief is summed coarse octaves first: high above the ground the first four, plus the most
 // the rest could add, are enough to step by. need is the lift below which a shadow ray wants the exact figure.
-float clearance,lift,need=-1e9;
 float advance(vec3 p,vec3 rd,float t,out int kind){
  kind=0;vec2 l=p.xz;
  vec4 A=mA(l),B=t<NEAR?mB(l):vec4(0);
@@ -209,7 +249,9 @@ float advance(vec3 p,vec3 rd,float t,out int kind){
  Relief r=Relief(l/2048.,vec2(0),originK*2,0.,1.);relief(r,0,min(fo,4.));
  float top=p.y-shore(A.r+A.g*AMP*(r.a+.0536-.42)+des*17.2);
  clearance=1e9;lift=top;
- if(fo>4.&&top>zone+1.&&top>need)return (top-zone)/k;
+ float dc=1e9;
+ if(city.z>0.){int hit;dc=cityStep(p,rd,tol,hit);if(hit==2){kind=2;return dc;}}
+ if(fo>4.&&top>zone+1.&&top>need)return min((top-zone)/k,dc);
  relief(r,4,fo);
  float h=A.r+A.g*AMP*(r.a-.42);
  if(des>.01){
@@ -219,9 +261,9 @@ float advance(vec3 p,vec3 rd,float t,out int kind){
  if(g<1.3||max(B.b,palms(A.a,g))<.02)tz=0.;
  if(pz>0.&&scatter(A,B,g)<=0.)pz=0.;
  zone=max(max(tz,bz),pz);lift=dy;
- if(dy>zone+1.)return (dy-zone)/k;
+ if(dy>zone+1.)return min((dy-zone)/k,dc);
  if(dy<tol){kind=1;return dy;}
- float d=dy/k;
+ float d=min(dy/k,dc);
  if(tz>0.){ // trees are true solids, one per cell
   Tree tr;
   if(treeAt(l,A,B,g,t,tr)){float dT=crown(vec3(tr.q.x,dy,tr.q.y),tr);if(dT<tol){kind=1;return dT;}d=min(d,.8*dT);clearance=min(clearance,.8*dT);}
@@ -249,6 +291,8 @@ vec2 march(vec3 ro,vec3 rd,float t,float tmax,int steps,float lod){
   if(t>=tmax)return vec2(tmax,0.);}
  if(kind==1&&d<-.02-.0007*(t+lod)){ // slipped under the ground: bisect back to the surface
   for(int i=0;i<6;i++){float m=.5*(tp+t);vec3 p=ro+rd*m;if(p.y<gnd(p.xz,m+lod,octs(m+lod)))t=m;else tp=m;}
+ }else if(kind==2&&d<-.1){ // stepped into a surveyed building: back out to its face
+  for(int i=0;i<8;i++){float m=.5*(tp+t);if(cityIn(ro+rd*m))t=m;else tp=m;}
  }else if(kind==0){ // out of steps: carry on over bare ground, then a flat-earth estimate, so the horizon never tears
   float h=0.,rh=length(rd.xz);
   for(int i=0;i<48;i++){vec3 p=ro+rd*t;h=p.y-gnd(p.xz,t+lod,octs(t+lod));
@@ -374,7 +418,7 @@ bool markAt(vec4 r,vec2 site,bool hearths,out Mark m){ // hearths: whether chimn
   if(A.r>-70.||A.g>.075||r.x>.75||A.a<.22)return false;
   float a=m.phase+clock*.05*(r.y>.5?1.:-1.);m.c.xz+=80.*vec2(cos(a),sin(a));return true;}
  float farm=mB(site).g;
- if(abs(A.b)<=.03&&A.g<=.09&&A.r>=4.&&A.a>=.22&&r.x<=(.25+.75*farm)*smoothstep(.45,.6,wn(site,5))){m.kind=1.;m.c.y=terrain(site,A,0.,7.);return true;}
+ if(abs(A.b)<=.03&&A.g<=.09&&A.r>=4.&&A.a>=.22&&!cityHas(cityAt(site))&&r.x<=(.25+.75*farm)*smoothstep(.45,.6,wn(site,5))){m.kind=1.;m.c.y=terrain(site,A,0.,7.);return true;}
  if(!hearths||A.b<.06&&farm<.3)return false;
  Lot b;vec2 at=site; // a house on or beside the site keeps a fire in
  if(!(lot(at,b)&&b.roof>0.)){at.x+=32.;if(!(lot(at,b)&&b.roof>0.)){at.y+=32.;if(!(lot(at,b)&&b.roof>0.)){at.x-=32.;if(!(lot(at,b)&&b.roof>0.))return false;}}}
@@ -432,6 +476,7 @@ vec3 shadeLand(vec3 p,vec3 rd,float t){
  float T=A.a,u=A.b,des=B.r,farm=B.g,lush=B.a,night=weather.x;
  float e=max(.12,.0011*t),fo=octsN(t);
  float g=terrain(l,A,des*smoothstep(NEAR,NEAR*.6,t),octs(t));
+ vec2 cu=cityAt(l);bool town=cityHas(cu);float tall=town?texelFetch(cityTop,ivec2(cu*.25),0).b*510.:0.,built=step(.5,tall); // tall: the highest roof within 128 m of here in a surveyed city · built: there is one
  vec3 n,v=vec3(0.,p.y-g,0.);
  bool wood=treeAt(l,A,B,g,t,tr)&&v.y>.25;
  if(wood){v.xz=tr.q;wood=crown(v,tr)<.5;}
@@ -481,8 +526,8 @@ vec3 shadeLand(vec3 p,vec3 rd,float t){
  vec3 rock=mix(vec3(.21,.2,.19),vec3(.38,.2,.1),des)*(.6+.8*n8)*(1.+des*.25*sin(p.y*.4+5.*n64));
  float rk=smoothstep(.2,.4,slope+.14*(n8-.5)-.3*des*(1.-smoothstep(.1,.35,A.g))),sn=cold*smoothstep(.6,.3,slope);
  c=mix(c,rock,rk);
- c=mix(c,mix(vec3(.5,.42,.29),vec3(.72,.66,.52),smoothstep(.5,.85,T))*(.9+.2*n1),smoothstep(2.4,.9,p.y+1.5*(n8-.5)));
- if(p.y<1.2&&A.r<30.&&T>.12){ // the sea's edge: wet sand, and the film of each wave running up and draining back
+ c=mix(c,mix(vec3(.5,.42,.29),vec3(.72,.66,.52),smoothstep(.5,.85,T))*(.9+.2*n1),smoothstep(2.4,.9,p.y+1.5*(n8-.5))*(1.-built)); // low ground in a city is not a beach
+ if(p.y<1.2&&A.r<30.&&T>.12&&built<.5){ // the sea's edge: wet sand, and the film of each wave running up and draining back
   float run=.06+.34*(.5+.5*sin(clock*1.1+6.*wn(l,24)));
   c*=mix(1.,.6,smoothstep(.8,.3,p.y));
   c=mix(c,vec3(.8,.86,.86),.8*smoothstep(run,run-.08,p.y)*(.55+.45*n1)*smoothstep(.12,.2,T));}
@@ -504,6 +549,13 @@ vec3 shadeLand(vec3 p,vec3 rd,float t){
   emit+=night*um*vec3(1.,.62,.28)*(.5*exp(-dot(k,k)/40.)+.1*exp(-ed*ed/9.))*(wood?.3:1.);}
  // trees: individual crowns nearby, a canopy colour far away
  c=mix(c,vec3(.04,.06,.025)*(.7+.6*n8),.75*smoothstep(.3,.9,B.b)*(1.-cold));
+ float paved=0.;
+ if(town){float kb=cityKerb(cu); // the surveyed city: its streets where they really run, pavements beside them and at the foot of the walls
+   paved=max(max(smoothstep(3.4,2.8,kb),smoothstep(2.2,1.2,cityWall(cu))),.85*smoothstep(22.,55.,tall-g))*(1.-sn); // among towers the open ground is plaza, not lawn
+   c=mix(c,vec3(.33,.32,.3)*(.85+.3*n1),paved);
+   c=mix(c,vec3(.045,.045,.05)*(.8+.4*n1),smoothstep(.2,-.2,kb)*(1.-sn));
+   emit+=night*vec3(1.,.62,.28)*.22*smoothstep(5.,-3.,kb)*(wood?.3:1.);
+   um=max(um,paved);}
  if(wood){
   float bd=v.y/max(tr.h,1.),stem=length(v.xz-tr.sway*bd*bd),leaf=n3(v*.42+40.*tr.tint);
   float bark=tr.palm>.5?step(stem,.36)*step(v.y,tr.h-.35):step(stem,.5)*step(v.y,tr.con>.5?.12*tr.h:.3*tr.h);
@@ -527,7 +579,7 @@ vec3 shadeLand(vec3 p,vec3 rd,float t){
   n=normalize(n+near*vec3(tilt.x,0.,tilt.y));
   emit+=sn*near*sunColor*3.*step(.996,hash(ivec2(floor(l*12.))+originK*49152))*pow(max(dot(reflect(rd,n),sun),0.),6.);} // snow crystals catch the sun
  vec3 canopy=mix(mix(vec3(.045,.11,.03),vec3(.022,.065,.03),smoothstep(.45,.35,T))*(.6+.8*n8),vec3(.8,.85,.93),.55*cold);
- c=mix(c,canopy,B.b*smoothstep(TREEFAR*.6,TREEFAR,t)*step(1.3,g)*step(g,600.));
+ c=mix(c,canopy,B.b*smoothstep(TREEFAR*.6,TREEFAR,t)*step(1.3,g)*step(g,600.)*(1.-paved));
  float ndl=max(dot(n,sun),0.),sh=ndl>0.?shadow((wood||prop?p:vec3(l.x,g,l.y))+n*(.15+.004*t),sun,t)*riderShade(p):0.; // from the ground itself, not wherever the march stopped short
  float cs=cloudShade(p);if(sh>0.&&t<3000.&&abs(u)<.04&&A.r>3.)sh*=markShadow(p);
  vec3 lit=c*(sunColor*ndl*sh*cs+skyLight(n))+emit;
@@ -553,7 +605,46 @@ vec3 shadeLand(vec3 p,vec3 rd,float t){
     lit=mix(lit,wc,wet);}}}
  return lit;}
 
+// A surveyed building. The survey gives its walls and the height of its roof; the rest is dressed by
+// what a building that tall is likely to be: painted houses, mid-rise blocks, towers of stone or glass.
+vec3 shadeCity(vec3 p,vec3 rd,float t){
+ vec2 l=p.xz,cu=cityAt(l),la=l+vec2(originK)*4096.;
+ float roof=cityRoof(cu),s=cityWall(cu),y=p.y-max(shore(mA(l).r),0.),H=roof-p.y+y,yy=roof-p.y,night=weather.x,n1=wn(l,4096),far=smoothstep(350.,1000.,t);
+ vec4 r=hash4(ivec2(int(roof*2.),int(roof*14.)+3)+ivec2(floor(la/192.))); // one roof height is one building, near enough
+ vec3 n=vec3(0,1,0),c,glass=vec3(0),emit=vec3(0);float win=0.,k=r.y;
+ bool house=H<13.5,tower=H>48.;
+ if(yy>.2+.002*t){
+  if(s>-1.3){vec2 e=vec2(.4,0.),gr=vec2(cityWall(cu+e)-cityWall(cu-e),cityWall(cu+e.yx)-cityWall(cu-e.yx));
+   n=dot(gr,gr)>1e-6?normalize(vec3(gr.x,0.,gr.y)):normalize(vec3(-rd.x,0.,-rd.z));}
+  else{vec2 f=fract(cu)-.5;n=abs(f.x)>abs(f.y)?vec3(sign(f.x),0,0):vec3(0,0,sign(f.y));} // the wall of a taller neighbour runs along the grid
+  if(dot(n,rd)>0.)n=-n;
+  float along=dot(la,vec2(-n.z,n.x)),style=r.w;
+  bool curtain=tower?style<.55:!house&&style<.15;
+  vec2 wc=house?vec2(along/2.4,-yy/3.):curtain?vec2(along/1.6,-yy/3.7):vec2(along/2.6,-yy/3.4),wi=floor(wc),wf=wc-wi;
+  win=curtain?smoothstep(.03,.06,wf.x)*smoothstep(.97,.94,wf.x)*smoothstep(.3,.33,wf.y)*smoothstep(.985,.96,wf.y)
+   :smoothstep(.2,.26,wf.x)*smoothstep(.8,.74,wf.x)*smoothstep(.3,.36,wf.y)*smoothstep(.86,.8,wf.y);
+  win*=step(.9,y);
+  win=mix(win,curtain?.78:house?.2:.3,far);
+  if(house)c=k<.22?vec3(.74,.72,.68):k<.4?vec3(.72,.64,.47):k<.52?vec3(.45,.53,.6):k<.62?vec3(.47,.55,.42):k<.72?vec3(.7,.45,.4):k<.82?vec3(.75,.62,.3):k<.92?vec3(.42,.42,.43):vec3(.3,.2,.14);
+  else if(tower)c=vec3(.55,.53,.5)*(.7+.5*k);
+  else c=style<.5?vec3(.5,.49,.46)*(.7+.6*k):style<.8?vec3(.42,.25,.17)*(.7+.5*k):vec3(.62,.56,.45)*(.75+.4*k);
+  c*=.85+.3*n1;
+  float rate=(house?.45:.3*(.4+1.3*fract(r.x*17.)))*night,on=mix(step(hash(ivec2(wi)+ivec2(r.zw*8192.)),rate),rate,far);
+  vec3 rf=reflect(rd,n);float hue=fract(r.y*29.),fres=.1+.9*pow(1.-max(dot(-rd,n),0.),4.);
+  vec3 tintG=hue<.4?vec3(.45,.62,.8):hue<.65?vec3(.45,.7,.66):hue<.85?vec3(.72,.74,.78):vec3(.78,.6,.4);
+  glass=sky(rf,1.,true)*tintG*fres*(curtain?1.:.7)+vec3(.012,.016,.02)+sunColor*.6*pow(max(dot(rf,sun),0.),220.);
+  if(curtain)c=mix(vec3(.2,.22,.25),tintG*.14,step(wf.y,.28));
+  emit=win*on*mix(vec3(1.,.7,.36),vec3(.8,.85,1.),step(.85,fract(r.y*53.)))*1.4;
+ }else{ // flat roofs: tar, gravel or pale membrane, with a kerb round the edge
+  float q=fract(r.x*91.);
+  c=(q<.45?vec3(.2,.2,.21):q<.75?vec3(.42,.41,.39):house?vec3(.33,.2,.15):vec3(.6,.6,.58))*(.75+.5*n1)*(.8+.4*hash(ivec2(floor(la/3.5))+ivec2(r.zw*999.)));
+  c=mix(c,vec3(.34),smoothstep(-1.1,-.6,s));
+  c=mix(c,vec3(.82,.86,.93),smoothstep(.3,.16,mA(l).a));}
+ float ndl=max(dot(n,sun),0.),sh=ndl>0.?shadow(p+n*(.12+.002*t),sun,t):0.;
+ vec3 col=c*(sunColor*ndl*sh*cloudShade(p)+skyLight(n)*(n.y>.5?1.:.55+.45*smoothstep(0.,8.,y)));
+ return mix(col,glass,win*.92)+emit;}
 vec3 shadeBuilding(vec3 p,vec3 rd,float t){
+ if(cityHas(cityAt(p.xz)))return shadeCity(p,rd,t);
  Lot b;if(!lot(p.xz,b))return shadeLand(p,rd,t);
  float T=mA(p.xz).a,night=weather.x,y=p.y-b.base,n1=wn(p.xz,4096),snowy=smoothstep(.3,.16,T);
  bool house=b.roof>0.,upper=b.tier>0.&&y>b.top+.06;
@@ -742,6 +833,7 @@ float landmarks(vec3 ro,vec3 rd,float tmax,out vec3 col){
 float topHeight(vec2 l){vec4 A=mA(l),B=mB(l);Tree tr;float g=max(terrain(l,A,B.r,10.),0.);
  if(treeAt(l,A,B,g,0.,tr)&&length(tr.q)<tr.rad+1.5)g+=1.06*tr.h;
  if(A.b>.01||B.g>.3){Lot b;if(lot(l,b)&&all(lessThan(abs(b.q),b.hw+1.5)))g=max(g,b.base+b.top+b.tier+b.roof);}
+ if(city.z>0.){vec2 cu=cityAt(l);if(cityHas(cu)&&cityWall(cu)<1.5)g=max(g,cityRoof(cu));}
  ivec2 ci=ivec2(floor(l/512.));vec4 r=hash4(ci+originK*8+ivec2(11,5));vec2 site=(vec2(ci)+.2+.6*r.zw)*512.,w=l-site;Mark m;
  if(dot(w,w)<9100.&&markAt(r,site,false,m)){ // towers, the sweep of their blades, and masts
   if(m.kind>1.5){vec2 b=l-m.c.xz;if(dot(b,b)<120.)g=max(g,22.);}

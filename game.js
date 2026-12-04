@@ -253,7 +253,7 @@
     return ++beat % every === 0;
   }
 
-  const originK = new Int32Array(2), flag = [new Int32Array([0]), new Int32Array([1])], riderRot = new Float32Array(9);
+  const NOCITY = [0, 0, 0, 0], originK = new Int32Array(2), flag = [new Int32Array([0]), new Int32Array([1])], riderRot = new Float32Array(9);
   let drawn = 0;
   function frame(now) {
     requestAnimationFrame(frame);
@@ -332,7 +332,9 @@
     flock[1] = .6 * (1 - air.weather[0]) * (1 - .6 * sstep(.3, .15, here.T)) * (1 - .6 * here.desert) * (1 - air.rain);
     flock[2] = .1 + .8 * (1 - sstep(-.02, .03, here.s));                 // gulls over the sea
     const past = [Math.sin(fly.heading) * fly.speed, fly.vy, Math.cos(fly.heading) * fly.speed].map((v, i) => (wafted[i] - v) * .0125);   // a speck's travel past the camera in most of a frame, so its streaks join up from one frame to the next
-    const shared = {originK, macro: [atlas.x - ox, atlas.z - oz, 1 / (ATLAS * TEXEL)]};
+    const town = World.city;                                               // a surveyed city, once its maps have arrived
+    if (town && !town.shown) town.shown = engine.image('cityMap', 3, town.map, true) && engine.image('cityTop', 11, town.top, false) ? 1 : -1;
+    const shared = {originK, macro: [atlas.x - ox, atlas.z - oz, 1 / (ATLAS * TEXEL)], city: town && town.shown > 0 ? [town.x - ox, town.z - oz, town.perMetre, 0] : NOCITY};
     engine.probe(LOOK, 9, {...shared, probe: flag[1], probeP: [rider[0], rider[2], Math.sin(fly.heading), Math.cos(fly.heading)],
       probeK: -fly.turn * TURN / (2 * fly.speed), probeC: [eye[0], eye[2]]}, onProbe);
     engine.draw({eye, target, up, zoom: 1.9 - .34 * fly.boost, origin: [ox, oz], mover: {pos: rider, rot: riderRot}, shutter: .3 + .45 * fly.boost},

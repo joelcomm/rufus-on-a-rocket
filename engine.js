@@ -289,6 +289,20 @@ const Merlin = (() => {
         gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA16F,size,size,0,gl.RGBA,gl.FLOAT,data);
         gl.uniform1i(locate(name),unit);
       },
+      // Uploads a picture whose bytes are data (an ImageBitmap decoded without colour management) and
+      // binds it to a sampler. smooth: blend between texels when sampled. False if it is too big for this GPU.
+      image(name,unit,picture,smooth) {
+        if(Math.max(picture.width,picture.height)>gl.getParameter(gl.MAX_TEXTURE_SIZE)) return false;
+        gl.activeTexture(gl.TEXTURE0+unit);
+        textures.set(name,gl.createTexture());
+        gl.bindTexture(gl.TEXTURE_2D,textures.get(name));
+        for(const [k,v] of [[gl.TEXTURE_MIN_FILTER,smooth?gl.LINEAR:gl.NEAREST],[gl.TEXTURE_MAG_FILTER,smooth?gl.LINEAR:gl.NEAREST],[gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE],[gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE]])
+          gl.texParameteri(gl.TEXTURE_2D,k,v);
+        gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL,gl.NONE);
+        gl.texImage2D(gl.TEXTURE_2D,0,gl.RGB8,gl.RGB,gl.UNSIGNED_BYTE,picture);
+        gl.uniform1i(locate(name),unit);
+        return true;
+      },
       // Runs the shader over a tiny off-screen grid and hands the bytes to done() a frame or
       // two later without stalling. Returns false while the previous probe is still in flight.
       probe(width,height,extras,done) {

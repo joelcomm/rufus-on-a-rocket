@@ -25,7 +25,7 @@
     const ms = RocketPup.step(3, .0005);
     const here = World.sample(f.x, f.z);
     return {err: document.getElementById('error').textContent.slice(0, 1500), p, ms: +ms.toFixed(1), y: Math.round(f.y), floor: Math.round(fl), biome: World.biome(here),
-      here: Object.fromEntries(Object.entries(here).map(([k, v]) => [k, +v.toFixed(2)]))};
+      here: Object.fromEntries(Object.entries(here).map(([k, v]) => [k, +(+v).toFixed(2)]))};
   };
   window.tour = (b, alt, opts) => tourAt(World.find(b, RocketPup.fly.x, RocketPup.fly.z), alt, opts);
   window.look = (cam, tod) => { Object.assign(RocketPup.cam, cam); if (tod !== undefined) RocketPup.time(tod); RocketPup.fly.vy = 0; return +RocketPup.step(2, .0005).toFixed(1); };

@@ -1,0 +1,12 @@
+# Turns the raw files from bake-city.js into the images the game loads:
+#   python3 tools/pack-city.py <out dir of bake-city.js> <city folder in the repo>
+# Both are lossless; every byte is data, so nothing may recompress them lossily.
+import json, os, sys
+from PIL import Image
+src, dst = sys.argv[1], sys.argv[2]
+meta = json.load(open(os.path.join(src, 'city.json')))
+w, h = meta['width'], meta['height']
+os.makedirs(dst, exist_ok=True)
+Image.frombytes('RGB', (w, h), open(os.path.join(src, 'city.rgb'), 'rb').read()).save(os.path.join(dst, meta['map']), lossless=True, quality=100, method=6)
+Image.frombytes('RGB', (w // 4, h // 4), open(os.path.join(src, 'top.rgb'), 'rb').read()).save(os.path.join(dst, meta['top']), optimize=True)
+json.dump(meta, open(os.path.join(dst, 'city.json'), 'w'))

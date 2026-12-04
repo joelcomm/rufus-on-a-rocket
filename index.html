@@ -83,12 +83,12 @@ kbd{font:600 11px system-ui;padding:2px 6px;border:1px solid #fff6df66;border-ra
 <p><kbd>W</kbd> dive · <kbd>S</kbd> climb · <kbd>A</kbd> <kbd>D</kbd> steer · hold <kbd>Space</kbd> to boost</p>
 </div>
 <p id="error" role="alert"></p>
-<script src="shader.js?v=26"></script><script src="engine.js?v=26"></script><script src="pup.js?v=26"></script>
+<script src="shader.js?v=27"></script><script src="engine.js?v=27"></script><script src="pup.js?v=27"></script>
 <script>
 // The invented world is the game; ?world=earth swaps in real terrain (a prototype) and waits for its first tiles.
 (async () => {
   const earth = new URLSearchParams(location.search).get('world') === 'earth';
-  const load = src => new Promise((ok, no) => { const s = document.createElement('script'); s.src = src + '?v=26'; s.onload = ok; s.onerror = no; document.body.append(s); });
+  const load = src => new Promise((ok, no) => { const s = document.createElement('script'); s.src = src + '?v=27'; s.onload = ok; s.onerror = no; document.body.append(s); });
   try {
     await load(earth ? 'earth.js' : 'world.js');
     if (earth) await World.ready;
