@@ -2,7 +2,7 @@
 (() => {
   const $ = id => document.getElementById(id);
   const canvas = $('view'), params = new URLSearchParams(location.search);
-  const ORIGIN = 4096, ATLAS = 256, TEXEL = 160, SPEED = 62, CEILING = 1000, CLEARANCE = 6, DAY = 960;
+  const ORIGIN = 4096, ATLAS = World.atlas || 256, TEXEL = World.texel || 160, SPEED = 62, CEILING = 1000, CLEARANCE = 6, DAY = 960;
   const BOOST = 1.3;   // extra speed at full boost
   const TURN = .85, CLIMB = 46;   // radians a second at full lock; metres a second up or down at full stick
   const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
@@ -41,8 +41,8 @@
     };
   }
 
-  const start = World.find(params.get('biome') || 'countryside') || {x: 0, z: 0};
-  const fly = {x: start.x, z: start.z, y: Number(params.get('alt')) || 150, heading: .6, turn: 0, climb: 0, vy: 0, floor: -1e9, under: -1e9,
+  const start = World.start || World.find(params.get('biome') || 'countryside') || {x: 0, z: 0};   // a world may name its own starting point
+  const fly = {x: start.x, z: start.z, y: Number(params.get('alt')) || start.alt || 150, heading: start.heading === undefined ? .6 : start.heading, turn: 0, climb: 0, vy: 0, floor: -1e9, under: -1e9,
     speed: SPEED, boost: 0};
   const cam = {first: false, yaw: 0, pitch: .2, dist: 5.5, heading: fly.heading, lookYaw: 0, lookPitch: 0, ground: -1e9};
   const keys = new Set(), here = {}, force = {};   // force: RocketPup.force.cloud = .9 (or .storm, .mist) overrides the weather, for a look at it
@@ -116,12 +116,12 @@
   const atlas = {x: 0, z: 0, job: null, a: new Float32Array(ATLAS * ATLAS * 4), b: new Float32Array(ATLAS * ATLAS * 4), c: new Float32Array(ATLAS * ATLAS * 4)};
   function bakeAtlas(budget) {
     if (!atlas.job) {
-      if (atlas.ready && Math.hypot(fly.x - atlas.x, fly.z - atlas.z) < 3000) return;
-      atlas.job = {cx: Math.round(fly.x / TEXEL) * TEXEL, cz: Math.round(fly.z / TEXEL) * TEXEL, row: 0};
+      if (atlas.ready && Math.hypot(fly.x - atlas.x, fly.z - atlas.z) < 3000 && atlas.stamp === World.stamp) return;   // stamp: a world that is still arriving says when it has more to show
+      atlas.job = {cx: Math.round(fly.x / TEXEL) * TEXEL, cz: Math.round(fly.z / TEXEL) * TEXEL, row: 0, stamp: World.stamp};
     }
     if (!World.bake(atlas.job, ATLAS, TEXEL, atlas.a, atlas.b, atlas.c, budget)) return;
     engine.field('macroA', 0, ATLAS, atlas.a); engine.field('macroB', 1, ATLAS, atlas.b); engine.field('macroC', 2, ATLAS, atlas.c);
-    atlas.x = atlas.job.cx; atlas.z = atlas.job.cz; atlas.job = null; atlas.ready = true;
+    atlas.x = atlas.job.cx; atlas.z = atlas.job.cz; atlas.stamp = atlas.job.stamp; atlas.job = null; atlas.ready = true;
   }
 
   // ---- collision probe: the shader reports the height of everything ahead

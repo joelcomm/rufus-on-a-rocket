@@ -82,11 +82,13 @@ const Merlin = (() => {
   const temporal=head+'uniform sampler2D cur,hist;uniform float fresh;uniform vec2 jit,low;\n'+cameras+
     'void main(){vec2 q=gl_FragCoord.xy*low/res-jit;ivec2 top=ivec2(low)-1,ic=clamp(ivec2(floor(q)),ivec2(0),top);\n'+
     ' vec2 off=(vec2(ic)+.5-q)*res/low;vec4 c=texelFetch(cur,ic,0);\n'+
-    ' vec3 s0=squash(c.rgb),lo=s0,hi=s0,m1=s0,m2=s0*s0;float depth=c.a;\n'+
-    ' for(int k=0;k<4;k++){ivec2 d=ivec2((k&1)*(1-(k&2)),(1-(k&1))*(1-(k&2)));\n'+   // the four samples that share an edge with it
-    '  vec4 s=texelFetch(cur,clamp(ic+d,ivec2(0),top),0);vec3 v=squash(s.rgb);lo=min(lo,v);hi=max(hi,v);m1+=v;m2+=v*v;\n'+
-    '  if(abs(s.a)<abs(depth))depth=s.a;}\n'+                                    // follow whatever is in front
-    ' vec3 mu=m1/5.,sd=sqrt(max(m2/5.-mu*mu,0.));lo=max(lo,mu-1.6*sd);hi=min(hi,mu+1.6*sd);\n'+
+    ' vec3 m1=vec3(0),m2=vec3(0);float depth=c.a,ws=0.;\n'+
+    // What the new frame allows at this pixel: the mean and spread of the nine drawn samples around it, each
+    // weighted by its distance, so the limits slide smoothly from pixel to pixel instead of changing at the edge of each sample.
+    ' for(int j=-1;j<=1;j++)for(int i=-1;i<=1;i++){ivec2 t=ic+ivec2(i,j);vec2 d=max(1.5-abs(vec2(t)+.5-q),0.);float w=d.x*d.y;\n'+
+    '  vec4 s=texelFetch(cur,clamp(t,ivec2(0),top),0);vec3 v=squash(s.rgb);m1+=w*v;m2+=w*v*v;ws+=w;\n'+
+    '  if(abs(i)+abs(j)<2&&abs(s.a)<abs(depth))depth=s.a;}\n'+                   // follow whatever is in front
+    ' vec3 mu=m1/ws,sd=sqrt(max(m2/ws-mu*mu,0.)),lo=mu-1.5*sd,hi=mu+1.5*sd;\n'+
     ' vec3 now=squash(max(texture(cur,q/low).rgb,0.));\n'+
     ' vec2 puv;bool seen=before(gl_FragCoord.xy,depth,puv)&&fresh<.5;\n'+
     ' vec3 r=seen?mix(clamp(squash(crisp(hist,puv)),lo,hi),now,mix(.03,.3,exp(-2.*dot(off,off)))):now;\n'+
@@ -111,14 +113,14 @@ const Merlin = (() => {
     ' float want=clamp(pow(.34/exp2(l/w),.5),.62,1.45),was=texelFetch(prev,ivec2(0),0).r;\n'+
     ' o=vec4(fresh>.5||!(was>0.)?want:mix(was,want,rate));}';
   // effects: optional GLSL defining vec3 effects(vec3 colour,vec3 eye,vec3 ray,float distance), drawn over the finished picture.
-  const present=effects=>head+'uniform sampler2D img,glare,meter;uniform float shutter;\n'+cameras+
+  const present=effects=>head+'uniform sampler2D img,glare,meter;uniform float shutter,sharp;\n'+cameras+
     (effects||'vec3 effects(vec3 c,vec3 ro,vec3 rd,float t){return c;}')+'\n'+
     'float hash(vec2 p){vec3 q=fract(vec3(p.xyx)*.1031);q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);}\n'+
     'void main(){vec2 uv=gl_FragCoord.xy/res,puv,px=1./res,v=vec2(0);vec4 at=texelFetch(img,ivec2(gl_FragCoord.xy),0);float depth=at.a,n=hash(gl_FragCoord.xy),len=0.;\n'+
     ' vec3 c=at.rgb;\n'+
     ' if(depth>0.&&before(gl_FragCoord.xy,depth,puv)){v=(uv-puv)*shutter;len=length(v*res);v*=min(1.,.045*res.y/max(len,1e-4));}\n'+
     ' if(len<4.){vec3 s=squash(c),e=squash(texture(img,uv+vec2(px.x,0)).rgb),w=squash(texture(img,uv-vec2(px.x,0)).rgb),u=squash(texture(img,uv+vec2(0,px.y)).rgb),d=squash(texture(img,uv-vec2(0,px.y)).rgb);\n'+
-    '  c=swell(clamp(s+.5*(s-.25*(e+w+u+d)),min(s,min(min(e,w),min(u,d))),max(s,max(max(e,w),max(u,d)))));}\n'+   // sharpen, without ringing past the neighbours
+    '  c=swell(clamp(s+sharp*(s-.25*(e+w+u+d)),min(s,min(min(e,w),min(u,d))),max(s,max(max(e,w),max(u,d)))));}\n'+   // sharpen, without ringing past the neighbours; when the scene is drawn very small, soften instead, which hides its grain
     ' if(len>1.5){vec4 a=vec4(0);\n'+                                           // motion blur along each pixel's own path; the mover stays sharp
     '  for(int i=0;i<6;i++){vec4 s=texture(img,uv+v*((float(i)+n)/6.-.5));a+=vec4(s.rgb,1.)*step(0.,s.a);}\n'+
     '  if(a.a>0.)c=mix(c,a.rgb/a.a,smoothstep(1.5,4.,len));}\n'+
@@ -264,7 +266,7 @@ const Merlin = (() => {
           }
           gl.disable(gl.BLEND);
           bind(lv[0],8);bind(meterNow,9);
-          pass(post.show,{img:6,glare:8,meter:9},null,cw,ch,{shutter:camera.shutter||0,clock:time,sun:environment.sun,fog:environment.fog,zenith:environment.zenith,...views});
+          pass(post.show,{img:6,glare:8,meter:9},null,cw,ch,{shutter:camera.shutter||0,sharp:-.3+.8*Math.min(1,Math.max(0,(scale-.26)/.24)),clock:time,sun:environment.sun,fog:environment.fog,zenith:environment.zenith,...views});
           if(extras) post.show.apply(extras);
           gl.drawArrays(gl.TRIANGLES,0,3);
           post.flip=1-post.flip;post.last=now;
