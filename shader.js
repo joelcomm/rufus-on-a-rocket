@@ -26,7 +26,8 @@ uniform vec4 eiffelSite;         // the Eiffel Tower, where the city has it: the
 uniform vec4 weather;            // night, cloud cover, haze density, ground mist
 uniform vec3 bolt;               // lightning: where it strikes (xz) and a seed
 uniform float flash;             // how brightly it is lit, 0 when dark
-uniform float stormy;            // how readily storms brew in this climate, 0 never
+uniform float stormy;            // how readily storms brew in this climate just now, 0 never
+uniform float rainbow;           // 1 while a rainbow may stand in the rain
 uniform float blink,lick,wag;    // the rider's eyelids (1 shut), tongue (1 out, more when boosting) and the phase of his wagging tail
 uniform float fpv,zoom,boost,direct; // zoom: focal length · boost: throttle 0..1 · direct: 1 when drawing straight to the screen
 uniform vec2 jit;                // sub-pixel offset of this frame's samples
@@ -1110,9 +1111,9 @@ void main(){
   if(rain>0.){ // rain hangs under the storm in grey curtains; with the sun behind the eye, a rainbow stands in it
    float a=1.-exp(-rain*4e-4*(.75+.5*n3(vec3(atan(d.x,d.z)*70.+d.y*9.,2.5,.5))));
    c=mix(c,(fog*.27+zenith*.2)*(.36+.4*lit)*(1.-.6*weather.x)+.006*sunColor,a);
-   if(sun.y>.02&&weather.x<.3&&mA(eye.xz).a>.24){float u=(degrees(acos(clamp(-dot(d,sun),-1.,1.)))-39.4)/3.2; // violet on the inside at 40 degrees, red outside at 42
+   if(rainbow>0.&&sun.y>.02&&weather.x<.3&&mA(eye.xz).a>.24){float u=(degrees(acos(clamp(-dot(d,sun),-1.,1.)))-39.4)/3.2; // violet on the inside at 40 degrees, red outside at 42
     if(u>-.4&&u<1.4){vec3 bow=clamp(1.6-3.4*abs(u-vec3(.85,.5,.15)),0.,1.);
-     c+=bow*bow*sunColor*.16*a*smoothstep(.1,.55,lit)*smoothstep(.02,.1,sun.y)*smoothstep(600.,2200.,min(depth,12000.));}}}
+     c+=bow*bow*sunColor*.16*rainbow*a*smoothstep(.1,.55,lit)*smoothstep(.02,.1,sun.y)*smoothstep(600.,2200.,min(depth,12000.));}}}
   if(flash>0.){ // the bolt: a crooked line from the cloud base to the ground
    float tb=dot(bolt.xy-eye.xz,d.xz)/max(dot(d.xz,d.xz),1e-5);vec3 p=eye+d*tb;
    if(tb>0.&&tb<depth+60.&&p.y<CB+150.){

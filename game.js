@@ -223,6 +223,15 @@
     const a = lattice(ix, iz), b = lattice(ix + 1, iz), c = lattice(ix, iz + 1), d = lattice(ix + 1, iz + 1);
     return sstep(.6, .78, a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v);
   }
+  // Storms come in spells, at random: minutes of fair weather, then a few minutes in which the swells brew
+  // into storms, building and clearing over half a minute. About half of the spells bring a rainbow.
+  const spell = {on: 0, wait: 120 + 360 * Math.random(), left: 0, bow: 0};
+  function brewing(dt) {
+    if (spell.left > 0) { if ((spell.left -= dt) <= 0) spell.wait = 300 + 480 * Math.random(); }
+    else if ((spell.wait -= dt) <= 0) { spell.left = 100 + 130 * Math.random(); spell.bow = Math.random() < .5 ? 1 : 0; }
+    spell.on = clamp(spell.on + (spell.left > 0 ? dt : -dt) / 30, 0, 1);
+    return spell.on * spell.on * (3 - 2 * spell.on);
+  }
   const strike = {x: 0, z: 0, seed: 0, age: 9, wait: 2}, bolt = [0, 0, 0];
   function lightning(dt, stormy, ox, oz) {
     strike.age += dt;
@@ -372,7 +381,7 @@
     const air = atmosphere(tod, here);
     if (force.cloud !== undefined) air.weather[1] = force.cloud;
     if (force.mist !== undefined) air.weather[3] = force.mist;
-    const stormy = force.storm !== undefined ? force.storm : sstep(.2, .5, air.weather[1]);
+    const brew = brewing(dt), stormy = force.storm !== undefined ? force.storm : sstep(.2, .5, air.weather[1]) * brew;
     air.rain = stormy * stormAt(fly.x, fly.z);
     const flash = lightning(dt, stormy, ox, oz);
     const wafted = carry(dt, air);
@@ -392,7 +401,7 @@
       probeK: -fly.turn * TURN / (2 * fly.speed), probeC: [eye[0], eye[2]]}, onProbe);
     engine.draw({eye, target, up, zoom: 1.9 - .34 * fly.boost, origin: [ox, oz], mover: {pos: rider, rot: riderRot}, shutter: .3 + .45 * fly.boost},
       air, time, scale, {...shared, probe: flag[0], sunColor: air.sunColor, weather: air.weather,
-        riderPos: rider, riderRot, fpv: cam.first ? 1 : 0, boost: fly.boost, stormy, bolt, flash, blink: face.blink, lick: face.lick, wag: face.wag,
+        riderPos: rider, riderRot, fpv: cam.first ? 1 : 0, boost: fly.boost, stormy, rainbow: force.storm !== undefined ? 1 : spell.bow, bolt, flash, blink: face.blink, lick: face.lick, wag: face.wag,
         flurry: specks.subarray(0, 4), flurry2: specks.subarray(4), drift: carried, streak: past, bend: -fly.turn * TURN / (2 * fly.speed), flock});
     hud(dt);
     engineSound();
@@ -412,7 +421,7 @@
 
   // Console handle for exploring: RocketPup.go('city'), RocketPup.time(.7), RocketPup.fly.y = 300
   window.RocketPup = {
-    fly, cam, specks, force, strike, stormAt, face, get sound() { return sound; }, biomes: Object.keys(World.names),
+    fly, cam, specks, force, strike, spell, stormAt, face, get sound() { return sound; }, biomes: Object.keys(World.names),
     go(biome) { const p = World.find(biome, fly.x, fly.z); if (p) { fly.x = p.x; fly.z = p.z; fly.floor = fly.want = fly.under = -1e9; } return p; },
     time(t) { if (t !== undefined) tod = t; return tod; },
     pause(on = !paused) { paused = on; if (sound) sound.ctx[on ? 'suspend' : 'resume'](); return paused; },
