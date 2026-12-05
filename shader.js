@@ -81,6 +81,7 @@ bool inRiver(vec2 l,float margin){vec4 C=mC(l);return abs(C.r)<C.g+margin&&C.g>1
 // roof and the distance to the kerb, and a coarser map of the tallest roofs around, which lets a ray
 // cross the air above the rooftops in long strides.
 float clearance,lift,need=-1e9;
+float slack=0.; // how near a surface counts as a hit on the ray being marched: a landmark's outer bound must stand further off than that, or the bound itself gets drawn
 vec2 cityAt(vec2 l){return (l-city.xy)*city.z;} // in texels
 bool cityHas(vec2 cu){return city.z>0.&&all(greaterThan(cu,vec2(2)))&&all(lessThan(cu,vec2(textureSize(cityMap,0))-2.));}
 float cityWall(vec2 cu){return (textureLod(cityMap,cu/vec2(textureSize(cityMap,0)),0.).r*255.-128.)*.125;}
@@ -143,7 +144,7 @@ vec3 arcAt(vec3 p){vec2 d=p.xz-arcSite.xy;return vec3(dot(d,ARCX),p.y-arcSite.z,
 float vault(vec2 q,float r,float spring){return q.y<spring?abs(q.x)-r:length(vec2(q.x,q.y-spring))-r;} // negative inside an arched opening
 float arc(vec3 q){
  vec3 a=abs(q);float far=max(max(a.x-24.5,a.z-13.),max(q.y-51.,-3.-q.y));
- if(far>2.)return far;
+ if(far>2.+slack)return far;
  float out_=q.y>37.&&q.y<39.2?.9:q.y>47.6?.5:q.y<3.?.4:0.; // the cornice, the crown of the attic and the plinth stand proud
  vec2 dd=vec2(a.x-22.5,a.z-11.)-out_;
  return max(max(length(max(dd,0.))+min(max(dd.x,dd.y),0.),q.y-49.6),-min(vault(q.xy,7.31,21.88),vault(q.zy,4.22,14.46)));}
@@ -156,7 +157,7 @@ vec3 pyrAt(vec3 p){vec2 d=p.xz-glassSite.xy;return vec3(dot(d,PYX),p.y-glassSite
 bool inPalace(vec2 l){vec2 d=l-glassSite.xy;float a=dot(d,PYX),b=dot(d,vec2(-PYX.y,PYX.x));return glassSite.w>0.&&a>-520.&&a<330.&&b>-172.&&b<185.;} // the Louvre's own walls
 float pyr(vec3 q){
  vec3 a=abs(q);float far=max(max(a.x,a.z)-53.,max(q.y-22.,-1.-q.y));
- if(far>2.)return far;
+ if(far>2.+slack)return far;
  float d=(max(a.x,a.z)*21.64+q.y*17.71-383.24)/27.96;
  vec2 s=a.x>a.z?vec2(q.x>0.?a.x-45.9:99.,a.z):vec2(a.z-46.2,a.x);
  d=min(d,((abs(s.x)+abs(s.y))*3.465+q.y*4.-19.6)/6.325);
@@ -175,7 +176,7 @@ void notreBay(vec3 q,out float r,out float bay,out float lat){
  else{r=abs(q.z);lat=abs(mod(q.x-6.,6.5)-3.25);bay=lat/3.25;}}
 float notre(vec3 q){
  float az=abs(q.z),far=max(max(abs(q.x-2.)-75.,az-30.),max(q.y-98.,-3.-q.y));
- if(far>2.)return far;
+ if(far>2.+slack)return far;
  float r,bay,lat;notreBay(q,r,bay,lat);
  float west=-47.3-q.x,tx=abs(q.x-6.);
  float d=max(max(r-24.5,west),(q.y-13.-(24.5-r)*.457)*.9);                               // aisles and chapels under a lean-to roof
@@ -202,9 +203,9 @@ vec3 eiffelAt(vec3 p){vec2 d=p.xz-eiffelSite.xy;return vec3((d.x+d.y)*.70710678,
 float eiffelW(float y){return 59.*exp(-y/80.)+3.5;} // half its width at a height
 float eiffel(vec3 q){
  vec2 a=abs(q.xz);float y=q.y,m=max(a.x,a.y),s=min(a.x,a.y),far=max(max(m-67.,y-332.),-8.-y);
- if(far>2.)return far;
+ if(far>2.+slack)return far;
  float w=eiffelW(clamp(y,0.,300.)),env=m-w-4.5;
- if(env>3.)return .75*env;
+ if(env>3.+1.4*slack)return .75*env;
  float d=1e9;
  if(y<277.){ // the legs: four chords each, cross-braced in panels that shrink with the leg; above 200 m they are one shaft
   float lw=min(7.+18.*exp(-y/70.),w),h=.5*lw,th=.2+.012*lw;vec2 r=a-(w-h),dd=abs(r)-h;
@@ -358,7 +359,7 @@ float lotDist(vec3 p,Lot b){
 float advance(vec3 p,vec3 rd,float t,out int kind){
  kind=0;vec2 l=p.xz;
  vec4 A=mA(l),B=t<NEAR?mB(l):vec4(0);
- float fo=octs(t),des=B.r*smoothstep(NEAR,NEAR*.6,t)*(1.-smoothstep(.02,.12,A.b)),tol=.02+.0007*t;
+ float fo=octs(t),des=B.r*smoothstep(NEAR,NEAR*.6,t)*(1.-smoothstep(.02,.12,A.b)),tol=.02+.0007*t;slack=tol;
  float k=max((.25+1.9*A.g+.6*B.r)*length(rd.xz)-rd.y,.3); // ground cannot rise to meet the ray faster than this
  float tz=(B.b>.02||A.a>.64&&A.r<40.)&&t<TREEFAR?mix(25.,14.5,smoothstep(.43,.5,A.a+.2*(wn(l,64)-.5)-.0004*A.r)):0.;
  float bz=A.b>.01?maxBH(min(1.,A.b+.04))+3.:(B.g>.3?12.:0.);
