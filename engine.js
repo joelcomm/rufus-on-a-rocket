@@ -138,18 +138,20 @@ const Merlin = (() => {
   // and reads jit, so the temporal pipeline can be used where the GPU allows it.
   function renderer(canvas,world,options={}) {
     const gl=canvas.getContext('webgl2',{alpha:false,antialias:false,powerPreference:'high-performance'});
-    if(!gl) throw Error('Enable WebGL 2 or open this scene in a WebGL 2 browser.');
+    if(!gl) throw Object.assign(Error('Enable WebGL 2 or open this scene in a WebGL 2 browser.'),{code:'nocontext'});
+    // a compile or link that fails because the context went away says so, instead of handing back an empty log
+    const failed=log=>gl.isContextLost()?Object.assign(Error('The WebGL context was lost while the shaders were compiling.'),{code:'lost'}):Error(log);
     const vertex='#version 300 es\nvoid main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(p*2.-1.,0,1);}';
     function build(fragment) {
       const program=gl.createProgram();
       for(const [type,code] of [[gl.VERTEX_SHADER,vertex],[gl.FRAGMENT_SHADER,fragment]]) {
         const shader=gl.createShader(type);
         gl.shaderSource(shader,code);gl.compileShader(shader);
-        if(!gl.getShaderParameter(shader,gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(shader));
+        if(!gl.getShaderParameter(shader,gl.COMPILE_STATUS)) throw failed(gl.getShaderInfoLog(shader));
         gl.attachShader(program,shader);gl.deleteShader(shader);
       }
       gl.linkProgram(program);
-      if(!gl.getProgramParameter(program,gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(program));
+      if(!gl.getProgramParameter(program,gl.LINK_STATUS)) throw failed(gl.getProgramInfoLog(program));
       const locations=new Map();
       const locate=name=>{
         if(!locations.has(name)) locations.set(name,gl.getUniformLocation(program,name));

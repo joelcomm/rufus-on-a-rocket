@@ -326,6 +326,7 @@
     const elapsed = (now - last) / 1000 || .016; last = now;
     if (paused) return;
     tick(Math.min(.05, elapsed));
+    if (++frames === 120) stage = 'running'; else if (frames === 900 && recall()) note(null);   // a settled run clears an old reset
     if (drawn >= 0 && ++drawn >= 8 && performance.now() > 3200) { drawn = -1; document.body.classList.add('ready'); }   // the picture has settled and Rufus is aboard: lift the loading screen
     govern(elapsed);
   }
@@ -414,16 +415,54 @@
     engineSound();
   }
 
+  // What became of the graphics context. A browser that resets its graphics process (a driver that hangs on the
+  // world shader, say) then refuses the site a context, and all the page is told is "no": so the reset is noted
+  // where the next load can find it, and a refusal says what led to it.
+  const RESET = 'rufus-graphics-reset', began = performance.now(), secs = ms => (ms / 1000).toFixed(1) + ' s';
+  let stage = 'compiling its shaders', frames = 0, refusal = '', turnedAway = false;
+  const recall = () => { try { const was = JSON.parse(localStorage.getItem(RESET)); return was && Date.now() - was.when < 432e5 ? was : null; } catch (e) { return null; } };
+  const note = was => { try { was ? localStorage.setItem(RESET, JSON.stringify(was)) : localStorage.removeItem(RESET); } catch (e) {} };
+  const early = was => was.stage !== 'running';
+  const blame = 'A reset this early usually means the game\'s shader is too much for this graphics driver, rather than anything in your settings: please send this message to whoever shared the game.';
+  function machine() {                                                   // what this browser will say about its graphics without a WebGL 2 context
+    const probe = document.createElement('canvas'), one = probe.getContext('webgl'), ext = one && one.getExtension('WEBGL_debug_renderer_info');
+    return 'WebGL 1: ' + (one ? 'available · ' + one.getParameter(ext ? ext.UNMASKED_RENDERER_WEBGL : one.RENDERER) : 'refused too') + '\n' + navigator.userAgent;
+  }
+  function refused() {
+    const was = recall(), ago = was && Math.max(1, Math.round((Date.now() - was.when) / 6e4));
+    return ['The browser would not give this page a WebGL 2 context, so the game cannot draw.',
+      'The browser\'s reason: ' + (refusal || 'none given'),
+      was ? `${ago < 2 ? 'A moment' : ago < 90 ? ago + ' minutes' : Math.round(ago / 60) + ' hours'} ago the browser reset its graphics process ${secs(was.after)} after this page opened, while the game was ${was.stage}${was.count > 1 ? ' (' + was.count + ' times running)' : ''}. Browsers block WebGL for a site after that, until they are restarted.${early(was) ? ' ' + blame : ''}`
+        : 'If WebGL 2 works on other sites in this browser, it has most likely been blocked for this one after a graphics reset: restart the browser and load the page again. If it works nowhere, hardware acceleration is off or the graphics driver is blocked (chrome://gpu or about:support says which).',
+      machine()].join('\n\n');
+  }
+  const lost = was => [`The browser reset its graphics process ${secs(was.after)} after the page opened, while the game was ${was.stage}, and the game lost its WebGL context.`,
+    was.count > 2 ? 'That is ' + was.count + ' times running, so the game has stopped retrying.' : 'The game starts again if the browser gives the context back.',
+    early(was) ? blame : '', machine()].filter(Boolean).join('\n\n');
+  const report = text => { $('error').textContent = text; document.body.classList.add('ready'); };
+
   function launch() {
     try {
+      const t0 = performance.now();
       engine = Merlin.renderer(canvas, rocketPup(), {shader: MerlinWorldShader, effects: MerlinWorldEffects, temporal: true});
+      const gl = canvas.getContext('webgl2'), ext = gl.getExtension('WEBGL_debug_renderer_info');
+      console.info(`Rufus on a Rocket: shaders ready in ${Math.round(performance.now() - t0)} ms on ${gl.getParameter(ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER)}`);
+      stage = 'drawing its first frames';
       atlas.ready = false; atlas.job = null;
       bakeAtlas(Infinity);
       requestAnimationFrame(frame);
-    } catch (error) { $('error').textContent = error.message; document.body.classList.add('ready'); }
+    } catch (error) {
+      turnedAway = error.code === 'nocontext';
+      report(turnedAway ? refused() : error.code === 'lost' ? lost({after: performance.now() - began, stage, count: 1}) : error.message);
+    }
   }
-  canvas.addEventListener('webglcontextlost', e => e.preventDefault());
-  canvas.addEventListener('webglcontextrestored', () => location.reload());
+  canvas.addEventListener('webglcontextcreationerror', e => { refusal = e.statusMessage || ''; if (turnedAway) report(refused()); });
+  canvas.addEventListener('webglcontextlost', e => {
+    e.preventDefault();
+    const was = recall(), now = {when: Date.now(), after: performance.now() - began, stage, count: (was && Date.now() - was.when < 6e5 ? was.count : 0) + 1};
+    note(now); report(lost(now));
+  });
+  canvas.addEventListener('webglcontextrestored', () => { const was = recall(); if (!was || was.count < 3) location.reload(); });
   requestAnimationFrame(() => requestAnimationFrame(launch));           // let the loading screen reach the display before the shaders compile
 
   // Console handle for exploring: RocketPup.go('city'), RocketPup.time(.7), RocketPup.fly.y = 300
