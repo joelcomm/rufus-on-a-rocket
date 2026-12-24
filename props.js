@@ -367,6 +367,13 @@ void main(){vec3 v=P-eye;float t=length(v),was=texelFetch(cur,ivec2(gl_FragCoord
     m.ball(0, 36, .3, 1.5, 2, 1.7, c, C, 12); m.ball(0, 36, -.5, 1.8, 2, 1.5, c, C, 12); for (const s of [1, -1]) { m.bar([s * 2, 31, 0], [s * 12, 31.2, 0], 1.6, 1.15, c, C, 10); m.bar([s * 12, 31.2, 0], [s * 14.4, 31.2, .1], .6, .4, c, C, 8); for (let k = 0; k < 5; k++) { const x = s * (3.4 + 1.8 * k); for (const z of [.5, -.5]) m.quad([x, 31, z], [x + s * 1.8, 31, z], [x + s * 1.8, 26.4 + .5 * k + .5, z], [x, 26 + .5 * k, z], c, C); } }
     m.solid(0, 18, 0, 5, 20, 5); m.solid(0, 30.5, 0, 15, 3, 2);
   });
+  // Sugarloaf: a bare granite dome, steep to the sea, green at the foot and along the crown, with the cable car's station on top.
+  const sugarloaf = () => model(m => {
+    const N = 40, rows = [[0, 1.5], [40, 1.28], [90, 1.1], [150, .98], [215, .86], [275, .72], [325, .55], [362, .36], [385, .17], [394, 0]], p = (i, j) => { const a = i / N * 2 * Math.PI, [y, r] = rows[j], w = 1 + .05 * Math.sin(3 * a + y * .011) + .035 * Math.sin(7 * a + 1.7) + .02 * Math.sin(13 * a + y * .03); return [r * w * 185 * Math.cos(a) - .11 * y, y - 14, r * w * 140 * Math.sin(a)]; };
+    for (let j = 0; j + 1 < rows.length; j++) for (let i = 0; i < N; i++) { const v = Math.sin(i * 2.7 + j * 5.1) * .5 + .5, green = j === 0 || j === 1 && v > .35 || j > 6 && v > .3; m.quad(p(i + 1, j), p(i, j), p(i, j + 1), p(i + 1, j + 1), green ? [.05 + .02 * v, .1 + .03 * v, .03] : [.2 + .05 * v, .17 + .04 * v, .145 + .03 * v], K.rock); }
+    m.box(-42, 376, 0, 34, 7, 18, WHITE, K.plain); m.box(-42, 383, 0, 38, 1.2, 22, GREY, K.plain);
+    m.solid(-5, 50, 0, 205, 70, 155); m.solid(-15, 160, 0, 175, 60, 132); m.solid(-28, 265, 0, 140, 60, 106); m.solid(-40, 350, 0, 88, 42, 66);
+  });
   const watchtower = () => model(m => { const c = [.42, .3, .2]; m.at(0, -8, 0, () => m.lathe([[7.4, 0], [6.4, 12], [5.6, 28], [5.9, 30], [5.9, 31.6], [0, 31.6]], 20, [c, K.masonry], true)); m.at(-12, -8, 0, () => m.lathe([[10, 0], [9.6, 13], [0, 13.4]], 18, [c, K.masonry], true)); for (let i = 0; i < 7; i++) m.at(0, 16 + (i % 2) * 2, 0, () => m.box(0, 0, 5.9, 1.2, 1.7, .5, [1, .75, .4], K.lamp), i * .9); m.solid(0, 10, 0, 7, 15, 7); m.solid(-12, 2, 0, 10, 6, 10); });
   const church = () => model(m => { // a stave church: dark tarred timber, roof over roof over roof
     const c = [.13, .07, .035], r = [.08, .06, .05], ridge = (y, w, d, h) => { const p = (x, z) => [x * w / 2, y, z * d / 2], a = [0, y + h, d / 2], b = [0, y + h, -d / 2]; m.quad(p(1, 1), p(1, -1), b, a, r, K.tiles); m.quad(p(-1, -1), p(-1, 1), a, b, r, K.tiles); m.tri(p(-1, 1), p(1, 1), a, c, 0); m.tri(p(1, -1), p(-1, -1), b, c, 0); };
@@ -397,7 +404,7 @@ void main(){vec3 v=P-eye;float t=length(v),was=texelFetch(cur,ivec2(gl_FragCoord
     brooklyn: suspension({span: 486, side: 284, tower: 84, deck: 39, width: 26, color: [.46, .38, .28], truss: 5, style: 'stone', ramp: 330, foot: 4}),
     manhattan: suspension({span: 448, side: 221, tower: 98, deck: 40, width: 36, color: BLUE, truss: 7.5, ramp: 440, foot: 4}),
     williamsburg: suspension({span: 488, side: 181, tower: 102, deck: 40, width: 36, color: [.4, .38, .36], truss: 11, ramp: 440, foot: 2}),
-    pyramid, sphinx, cantilever, empire, chrysler, freedom, liberty, redeemer, watchtower, church, longship, coit, palace
+    pyramid, sphinx, cantilever, empire, chrysler, freedom, liberty, redeemer, sugarloaf, watchtower, church, longship, coit, palace
   };
   const made = new Map();
   return {MAT, vertex, fragment, names: Object.keys(models), build(name) { if (!made.has(name)) made.set(name, models[name]()); return made.get(name); }};

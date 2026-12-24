@@ -109,7 +109,7 @@ const World = (() => {
       sstep(-.14, .12, fbm(X / 10, Z / 10 + 3, 67, 2)) * (1 - o.meadow) * (1 - sstep(.3, .6, o.urban));
     let forest = sstep(.4, .62, W + .3 * fbm(X / 4.5, Z / 4.5, 71, 3)) * (1 - .93 * o.farm) * (1 - .92 * o.meadow);
     forest = Math.max(forest, .05 + .06 * o.meadow) * (1 - sstep(.15, .55, o.desert)) * land * (1 - sstep(.25, .5, o.urban));
-    o.forest = Math.max(forest, .22 * sstep(.08, .2, o.urban) * (1 - sstep(.4, .6, o.urban)));
+    o.forest = Math.max(forest, .3 * sstep(.08, .2, o.urban) * (1 - .7 * sstep(.45, .7, o.urban)));
     o.lush = mix(clamp(.12 + .62 * W - .4 * o.desert, 0, 1), 1, o.meadow);
     o.rug = (s > 0 ? o.hills + .8 * mtn : .5 * o.hills) * (1 - .8 * sstep(.05, .3, o.urban)) * (1 - .5 * o.farm);
     o.rug = Math.max(o.rug, .3 * o.isl);

@@ -4,8 +4,8 @@
 // latitude, so the land has the right shape but not the real land cover. The planet is a miniature:
 // one metre of the game is MINI real metres in every direction, which keeps slopes true, fits the
 // highest ranges under the flight ceiling and makes a continent crossable in an evening.
-// Some places are the exception (mini: 1 in places.js): San Francisco, Paris and New York are flown at full size, with
-// every building and street where the survey puts it (tools/bake-city.js bakes the surveys into the maps in sf/, paris/ and nyc/).
+// Some places are the exception (mini: 1 in places.js): San Francisco, Paris, New York and Rio are flown at full size, with
+// every building and street where the survey puts it (tools/bake-city.js bakes the surveys into the maps in sf/, paris/, nyc/ and rio/).
 // It offers the same interface as world.js; index.html loads one or the other.
 const World = (() => {
   const params = new URLSearchParams(location.search);
@@ -65,7 +65,13 @@ const World = (() => {
     loading.set(id, job);
     return job;
   }
+  // Where the elevation set is known to be wrong (flaw: a box of its pixels), the land is drawn across from the good heights round the edge.
+  const flaw = place.flaw;
   function pixel(ix, iy) {
+    if (flaw && ix >= flaw[0] && iy >= flaw[1] && ix <= flaw[2] && iy <= flaw[3]) {
+      const [x0, y0, x1, y1] = flaw, u = (ix - x0 + 1) / (x1 - x0 + 2), v = (iy - y0 + 1) / (y1 - y0 + 2);
+      return .5 * (pixel(x0 - 1, iy) * (1 - u) + pixel(x1 + 1, iy) * u + pixel(ix, y0 - 1) * (1 - v) + pixel(ix, y1 + 1) * v);
+    }
     const tx = ((ix >> 8) % ACROSS + ACROSS) % ACROSS, ty = clamp(iy >> 8, 0, ACROSS - 1), id = ty * ACROSS + tx;
     if (id !== lastId) {
       const t = tiles.get(id);
@@ -133,6 +139,11 @@ const World = (() => {
     for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) {
       const v = village(cx + i, cz + j);
       if (v) u = Math.max(u, .58 * sstep(1, .25, Math.hypot(x - v.x, z - v.z) / v.r));
+    }
+    // round a surveyed city its suburbs go on, thinning out over 16 km
+    if (city && place.metro) {
+      const dx = Math.max(city.x - x, x - city.x - cover.w / cover.per, 0), dz = Math.max(city.z - z, z - city.z - cover.h / cover.per, 0), d = Math.hypot(dx, dz);
+      if (d < 16000) { const v = fbm(x / 2600, z / 2600, 311); u = Math.max(u, (place.metro + .16 * v + .2 * sstep(.35, .7, v)) * sstep(16000, 7000, d) * sstep(-.75, -.5, v + .6 * sstep(9000, 3000, d))); }
     }
     return u;
   }
@@ -213,10 +224,10 @@ const World = (() => {
     o.farm = land * level * (1 - sstep(.1, .5, o.desert)) * sstep(.34, .42, o.T) * sstep(-.14, .12, fbm(X / 10, Z / 10 + 3, 67)) * (1 - o.meadow) * (1 - sstep(.3, .6, o.urban)) * (place.wild ? 0 : 1);
     let forest = sstep(.4, .62, o.W + .3 * fbm(X / 4.5, Z / 4.5, 71) + .25 * sstep(.06, .3, slope)) * (1 - .93 * o.farm) * (1 - .92 * o.meadow);
     forest = Math.max(forest, .05 + .06 * o.meadow) * (1 - sstep(.15, .55, o.desert)) * land * (1 - sstep(.25, .5, o.urban)) * sstep(.02, .08, o.T - frost) * (1 - sstep(.75, 1.1, slope));   // none above the tree line or on cliffs
-    o.forest = Math.max(forest, .22 * sstep(.08, .2, o.urban) * (1 - sstep(.4, .6, o.urban)));
+    o.forest = Math.max(forest, .3 * sstep(.08, .2, o.urban) * (1 - .7 * sstep(.45, .7, o.urban)));
     o.lush = clamp(.12 + .62 * o.W - .4 * o.desert + .88 * o.meadow, 0, 1);
     o.rug = land ? (.014 + .22 * sstep(.12, .55, slope)) * (1 - .8 * sstep(.05, .3, o.urban)) * (1 - .5 * o.farm) : .003;   // fine relief below what the tiles resolve
-    o.elev = land ? Math.max(h / MINI, .6) : Math.min(h / MINI, -5);
+    o.elev = land ? Math.max(h / MINI, .6, 2.8 * sstep(.03, .12, o.urban)) : Math.min(h / MINI, -5);   // towns stand clear of the tide
     o.city = false;
     if (city) survey(x, z, o, land);
     return o;

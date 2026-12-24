@@ -97,9 +97,11 @@ vec2 cityGround(vec2 cu){vec2 c=textureLod(cityLand,cu/vec2(textureSize(cityMap,
 float shore(float h);
 // Mapped water lies in a channel between quay walls, DEEP under the streets. wd: metres to the water's edge.
 const float DEEP=7.;
-float cityChannel(vec2 l,out float wd){vec2 cu=cityAt(l);wd=99.;if(city.w<=0.||!cityHas(cu))return 0.;wd=cityGround(cu).x;return wd>1.2||city.w>1.5?0.:DEEP*textureLod(cityLand,cu/vec2(textureSize(cityMap,0)),0.).b*smoothstep(1.2,-1.2,wd);} // rivers and canals only: basins and ponds lie level with the ground
+float sand=0.; // whether the mapped shore last looked up is a beach (1) or a quay (0)
+float cityChannel(vec2 l,out float wd){vec2 cu=cityAt(l);wd=99.;sand=0.;if(city.w<=0.||!cityHas(cu))return 0.;wd=cityGround(cu).x;if(city.w>1.5)sand=textureLod(cityLand,cu/vec2(textureSize(cityMap,0)),0.).b;return wd>1.2||city.w>1.5?0.:DEEP*textureLod(cityLand,cu/vec2(textureSize(cityMap,0)),0.).b*smoothstep(1.2,-1.2,wd);} // rivers and canals only: basins and ponds lie level with the ground
 // Where the survey draws the coast the ground g stands clear of the tide up to the quay, and drops into the harbour there.
-float quay(float g,float wd){return city.w>1.5&&wd<98.?mix(-9.,max(g,2.4),smoothstep(-1.4,1.4,wd)):g;}
+float quay(float g,float wd){if(city.w<1.5||wd>98.)return g;float up=max(g,2.4),q=mix(-9.,up,smoothstep(-1.4,1.4,wd));
+ return sand>0.?mix(q,wd>0.?up*smoothstep(-2.,36.,wd):.02*up-9.*smoothstep(0.,-62.,wd),smoothstep(0.,.5,sand)):q;} // a beach slopes instead
 // The top of a building s metres in from its wall (s is negative indoors). The survey gives the height of the eaves;
 // in a city of mansards the roof climbs steeply from them for a floor and a half, then eases up to its ridge.
 const float MANSARD=5.6;
@@ -251,6 +253,75 @@ float terrain(vec2 l,vec4 A,float des,float fo){
   float a=noised(l*vec2(1./128.,1./512.),originK*ivec2(32,8)).x,b=noised(l*vec2(1./32.,1./128.),originK*ivec2(128,32)).x;
   a=1.-abs(2.*a-1.);b=1.-abs(2.*b-1.);h+=des*(15.*a*a+2.2*b);}
  float wd;float cv=cityChannel(l,wd);return quay(shore(h)-cv,wd);}
+// ---------------------------------------------------------------- buildings
+// The plan of a formula town. Its streets bend: the plan is drawn on gently rippled ground (plan() goes from the land to
+// the plan, unplan() back), so nothing runs dead straight for long. Districts of 512 m, avenues between them, lie one way
+// or the other, and are cut into blocks two lots deep, whose cross streets may be staggered. A few blocks are left as squares.
+vec2 ripple(vec2 l){return vec2(22.*sin(TAU*l.y/1024.+1.)+7.*sin(TAU*l.y*7./4096.),20.*sin(TAU*l.x*3./4096.)+6.*sin(TAU*l.x*8./4096.+2.));}
+vec2 plan(vec2 l){return l+ripple(l);}
+vec2 unplan(vec2 w){return w-ripple(w-ripple(w));}
+struct Block{vec2 w,lo,hi,org;bool flip;vec4 r;ivec2 id;float u;}; // w: here · lo, hi: the block's edges, down the middle of its streets · org: the district's corner (all but org turned the district's way)
+struct Lot{vec2 q,hw,cell,size,at,mid,corner;float base,top,roof,tier,up,u;bool flip;vec4 r,ax;}; // ax: the way q.x grows on the land (xy), and q.y (zw) · mid: the middle of the building in its lot · corner: the lot's, in the block
+vec2 turned(vec2 v,bool flip){return flip?v.yx:v;}
+Block lastBlock;Lot lastLot;bool haveBlock=false,haveLot=false,wasLot=false; // a ray takes many steps through the same block and the same lot: both are worked out once
+void blockAt(vec2 l,out Block b){
+ vec2 w=plan(l),d=floor(w/512.);
+ if(haveBlock&&lastBlock.org==d*512.){vec2 q=turned(w-lastBlock.org,lastBlock.flip);if(all(greaterThanEqual(q,lastBlock.lo))&&all(lessThan(q,lastBlock.hi))){b=lastBlock;b.w=q;return;}}
+ b.org=d*512.;ivec2 id=ivec2(d)+originK*8;vec4 r=hash4(id+ivec2(77,31));
+ b.flip=r.x<.5;b.w=turned(w-b.org,b.flip);
+ float L=r.y<.6?128.:r.y<.8?64.:256.,row=floor(b.w.x/64.),off=r.z<.6?mod(row,2.)*.5*L:0.,j=floor((b.w.y+off)/L);
+ b.lo=vec2(row*64.,max(j*L-off,0.));b.hi=vec2(b.lo.x+64.,min((j+1.)*L-off,512.));
+ b.id=id*ivec2(8,16)+ivec2(row,j);b.r=hash4(b.id+ivec2(501,77));b.u=mA(unplan(b.org+turned(.5*(b.lo+b.hi),b.flip))).b;lastBlock=b;haveBlock=true;}
+// Half the width of the roadway on each side of the block: the avenues are wide.
+vec2 roadLo(Block b){return mix(vec2(3.4),vec2(6.4),lessThan(b.lo,vec2(1)));}
+vec2 roadHi(Block b){return mix(vec2(3.4),vec2(6.4),greaterThan(b.hi,vec2(511)));}
+bool square(Block b,float u){return b.r.x<.055&&u>.1;}
+float maxBH(float u){float c=smoothstep(.75,1.,u);return 9.+31.*smoothstep(.5,.75,u)+170.*c*c;}
+// One building to a lot: houses with gabled roofs in gardens, terraces round a yard, towers standing on a broad foot.
+// Everything is measured in the plan, turned the district's way (struct Lot, above); at is the middle of the building on the land.
+vec4 planAxes(vec2 l,bool flip){vec2 a=vec2(1.,TAU*(22./1024.*cos(TAU*l.y/1024.+1.)+49./4096.*cos(TAU*l.y*7./4096.))),b=vec2(TAU*(60./4096.*cos(TAU*l.x*3./4096.)+48./4096.*cos(TAU*l.x*8./4096.+2.)),1.);return flip?vec4(b,a):vec4(a,b);}
+bool newLot(Block k,vec2 l,out Lot b){
+ b.u=k.u;if(b.u>.06)b.u=max(b.u,.12);b.flip=k.flip;b.hw=vec2(1);b.base=b.top=b.roof=b.tier=0.;b.up=.62;b.q=vec2(0);b.at=l;
+ float mh=maxBH(b.u);bool small=mh<14.,farm=b.u<.06;
+ b.size=small&&!farm?vec2(32,16):vec2(32);
+ vec2 n=floor((k.w-k.lo)/b.size),c0=k.lo+n*b.size;b.cell=k.w-c0;b.corner=c0;b.mid=b.cell;b.ax=planAxes(l,k.flip);
+ b.r=hash4(ivec2((k.org+c0)/16.)+originK*256+(k.flip?ivec2(91,1733):ivec2(0)));
+ float dens=farm?.035*smoothstep(.3,.7,mB(l).g):small?mix(.8,.97,smoothstep(.12,.35,b.u)):.98;
+ if(b.r.x>=dens||b.u<-.02||square(k,b.u))return false;
+ vec2 lo=mix(vec2(1.2),roadLo(k)+2.6,lessThan(c0,k.lo+1.)),hi=b.size-mix(vec2(1.2),roadHi(k)+2.6,greaterThan(c0+b.size,k.hi-1.)); // clear of the pavements
+ float front=c0.x<k.lo.x+1.?1.:-1.; // which way the garden path runs
+ vec2 room=hi-lo,ctr=.5*(lo+hi);
+ if(small){b.hw=min(vec2(4.2+1.7*b.r.z,4.+2.4*b.r.w),.5*room);b.top=3.+2.8*b.r.y+(b.u>.4?2.6*step(.5,b.r.z):0.);b.roof=.62*(b.r.w<.6?b.hw.x:b.hw.y);
+  ctr.x+=-front*(.5*room.x-b.hw.x-3.-3.*fract(b.r.z*7.13));}
+ else if(mh<44.){b.hw=.5*vec2(min(room.x,13.+8.*b.r.z),room.y-(b.r.w<.25?5.:0.));b.top=mh*(.34+.6*b.r.y*b.r.y);b.tier=2.7;b.up=.3+.1*b.r.w;ctr.x+=-front*(.5*room.x-b.hw.x);}
+ else{b.hw=.5*room*(.86+.14*b.r.zw);float H=mh*(.2+.8*b.r.y*b.r.y*b.r.y);
+  if(H>34.){b.top=8.+9.*b.r.z;b.tier=H-b.top;b.up=.58+.22*b.r.w;}else{b.top=H;b.tier=3.;b.up=.34;}}
+ b.mid=ctr;b.q=b.cell-ctr;b.at=unplan(k.org+turned(c0+ctr,k.flip));b.ax=planAxes(b.at,k.flip);
+ if(glade.w>0.&&length(b.at-glade.xy)<glade.z+14.)return false;
+ vec4 A=mA(b.at);if(A.r<1.2||A.b<-.02)return false;
+ b.base=terrain(b.at,A,0.,5.)-.4; // (a town's ground is smooth)
+ return b.base>.6;}
+bool lot(vec2 l,float here,out Lot b){ // here: how built up it is at l
+ if(haveLot){vec2 v=l-lastLot.at,q=vec2(dot(lastLot.ax.xy,v),dot(lastLot.ax.zw,v)),c=q+lastLot.mid; // within one lot the plan is as good as straight
+  if(all(greaterThanEqual(c,vec2(0)))&&all(lessThan(c,lastLot.size))){b=lastLot;b.cell=c;b.q=q;return wasLot;}}
+ if(here<=0.){ // open country: a scatter of farmhouses, square to the compass
+  vec2 fl=floor(l/32.),cc=(fl+.5)*32.;b.r=hash4(ivec2(fl)+originK*128);b.cell=l-fl*32.;b.corner=vec2(-1);b.size=vec2(32);b.flip=false;b.ax=vec4(1,0,0,1);b.u=0.;b.up=.62;
+  b.hw=vec2(4.2+1.7*b.r.z,4.+2.4*b.r.w);b.top=3.+2.8*b.r.y;b.roof=.62*(b.r.w<.6?b.hw.x:b.hw.y);b.tier=b.base=0.;b.mid=16.+(fract(b.r.zw*7.13)-.5)*18.;b.at=fl*32.+b.mid;b.q=l-b.at;
+  wasLot=false;
+  if(b.r.x<.035&&b.r.x<.035*smoothstep(.3,.7,mB(cc).g)&&!(glade.w>0.&&length(b.at-glade.xy)<glade.z+14.)){vec4 A=mA(b.at);if(A.r>2.&&A.b>-.02&&A.b<.06){b.base=terrain(b.at,A,0.,7.)-.4;wasLot=b.base>.6;}}
+ }else{Block k;blockAt(l,k);wasLot=newLot(k,l,b);}
+ lastLot=b;haveLot=true;return wasLot;}
+// How far up the slope of its roof a point is: 1 at the ridge, 0 at the eaves.
+float pitch(Lot b){return max(0.,1.-(b.r.w<.6?abs(b.q.x)/b.hw.x:abs(b.q.y)/b.hw.y));}
+float lotDist(vec3 p,Lot b){
+ vec2 dq=abs(b.q)-b.hw;float d2=length(max(dq,0.))+min(max(dq.x,dq.y),0.);
+ float y=p.y-b.base-b.top-b.roof*pitch(b);
+ float d=length(max(vec2(d2,y),0.))+min(max(d2,y),0.);
+ if(b.roof>0.)d*=.85;
+ if(b.tier>0.){dq=abs(b.q)-b.hw*b.up;d2=length(max(dq,0.))+min(max(dq.x,dq.y),0.);y=p.y-b.base-b.top-b.tier;
+  d=min(d,length(max(vec2(d2,y),0.))+min(max(d2,y),0.));}
+ return .84*d;} // the plan stretches the land by a fifth at most
+
 // The tree that owns the cell under l, if any. Slim conifers stand 6.4 m apart where it is cold or
 // high, broad round crowns 12.8 m apart elsewhere; a slow warp keeps them out of straight rows.
 // Palms fringe warm shores and islands whatever the forest cover.
@@ -271,6 +342,9 @@ bool treeAt(vec2 l,vec4 A,vec4 B,float g,float t,out Tree tr){
  if(A.b<-.02&&inRiver(l-tr.q,3.))return false;
  tr.h=(con?12.+10.*r.y:palm?8.+4.5*r.y:8.5+6.5*r.y)*smoothstep(TREEFAR,TREEFAR*.7,t);
  if(city.z>0.){float room;if(cityBars(l-tr.q,room))return false;float k=clamp(room/12.,.3,1.);tr.rad*=k;tr.h*=.4+.6*k;} // street trees are small
+ if(A.b>.05){Block k;blockAt(l-tr.q,k);vec2 a=k.w-k.lo-roadLo(k),b=k.hi-k.w-roadHi(k); // in a town they stand in the squares, and in the gardens and yards behind the houses
+  if(min(min(a.x,a.y),min(b.x,b.y))<1.5||!square(k,A.b)&&abs(k.w.x-k.lo.x-32.)>mix(7.,3.,smoothstep(.45,.55,A.b)))return false;
+  tr.rad*=.8;tr.h*=.8;}
  tr.size=r.y;tr.tint=r.w;
  // each tree leans downwind and rocks as the gusts roll through, at its own pace
  float ph=(2.*cb.x+cb.y)*.0490874-clock*1.3+TAU*r.w;
@@ -345,30 +419,6 @@ float propDist(vec3 v,Prop pr){float s=pr.s;
  d=min(d,capsuleDist(vec3(abs(b.x),b.yz),vec3(.32,0.,.13),vec3(.32,.42,.13))-.05);
  return .8*s*d;}
 
-// ---------------------------------------------------------------- buildings
-// One building per 32 m lot: houses with gabled roofs, mid-rise blocks and towers.
-struct Lot{vec2 q,hw;float base,top,roof,tier,u;vec4 r;};
-float maxBH(float u){float c=smoothstep(.75,1.,u);return 9.+31.*smoothstep(.5,.75,u)+170.*c*c;}
-bool lot(vec2 l,out Lot b){
- vec2 fl=floor(l/32.),cc=(fl+.5)*32.;vec4 A=mA(cc);
- b.u=A.b;b.r=hash4(ivec2(fl)+originK*128);b.q=vec2(0);b.hw=vec2(1);b.base=0.;b.top=0.;b.roof=0.;b.tier=0.;
- if(glade.w>0.&&length(cc-glade.xy)<glade.z+14.)return false;
- float dens=b.u<.06?.035*smoothstep(.3,.7,mB(cc).g):smoothstep(.06,.16,b.u)*mix(.5,.96,smoothstep(.1,.8,b.u));
- if(b.r.x>=dens||A.r<2.||b.u<-.02)return false;
- float mh=maxBH(b.u);
- if(mh<14.){b.hw=vec2(4.5+3.*b.r.z,3.6+2.2*b.r.w);b.top=3.+2.6*b.r.y;b.roof=.62*b.hw.y;}
- else{b.hw=vec2(6.5+5.5*b.r.z,6.5+5.5*b.r.w);b.top=mh*(.2+.56*b.r.y*b.r.y);b.tier=step(.55,fract(b.r.x*37.))*step(40.,b.top)*.3*b.top;}
- vec2 ctr=cc+(fract(b.r.zw*7.13)-.5)*2.*(12.-b.hw);
- b.q=l-ctr;b.base=terrain(ctr,A,0.,7.)-.4;
- return b.base>.6;}
-float lotDist(vec3 p,Lot b){
- vec2 dq=abs(b.q)-b.hw;float d2=length(max(dq,0.))+min(max(dq.x,dq.y),0.);
- float y=p.y-b.base-b.top-b.roof*max(0.,1.-abs(b.q.y)/b.hw.y);
- float d=length(max(vec2(d2,y),0.))+min(max(d2,y),0.);
- if(b.roof>0.)d*=.8;
- if(b.tier>0.){dq=abs(b.q)-b.hw*.62;d2=length(max(dq,0.))+min(max(dq.x,dq.y),0.);y=p.y-b.base-b.top-b.tier;
-  d=min(d,length(max(vec2(d2,y),0.))+min(max(d2,y),0.));}
- return d;}
 
 // ---------------------------------------------------------------- marching
 // How far a ray may safely advance from p. kind reports contact: 1 ground or tree, 2 building, 3 the Eiffel Tower,
@@ -426,9 +476,9 @@ float advance(vec3 p,vec3 rd,float t,out int kind){
   d=min(d,min(e.x,e.y)+.05);}
  if(bz>0.){
   Lot b;
-  if(lot(l,b)){float db=lotDist(p,b);if(db<tol){kind=2;return db;}d=min(d,db);clearance=min(clearance,db);}
-  vec2 c=l-floor(l/32.)*32.,e=vec2(rd.x>0.?32.-c.x:c.x,rd.z>0.?32.-c.y:c.y)/max(abs(rd.xz),1e-5);
-  d=min(d,min(e.x,e.y)+.06);}
+  if(lot(l,A.b,b)){float db=lotDist(p,b);if(db<tol){kind=2;return db;}d=min(d,db);clearance=min(clearance,db);}
+  vec2 w=vec2(dot(b.ax.xy,rd.xz),dot(b.ax.zw,rd.xz)),e=mix(b.cell,b.size-b.cell,greaterThan(w,vec2(0)))/max(abs(w),1e-5);
+  d=min(d,min(e.x,e.y)+.08);}
  return d;}
 vec2 march(vec3 ro,vec3 rd,float t,float tmax,int steps,float lod){
  float tp=t,d=0.;int kind=0;
@@ -453,6 +503,10 @@ vec2 march(vec3 ro,vec3 rd,float t,float tmax,int steps,float lod){
   if(rd.y<-.001){t+=h/-rd.y;if(t<tmax)return vec2(t,1.);}
   return vec2(tmax,0.);}
  return vec2(t,float(kind));}
+// Every place shadow() is called from is another copy of the whole march for the graphics driver to build, and
+// the first visit waits for it: so buildings and monuments only say what the sun would add, and from where it is
+// to be looked for, and shadeHit does the looking for all of them.
+vec3 sunny,from;
 float shadow(vec3 p,vec3 l,float tc){
  float s=1.,t=.4+.004*tc,t0=t,lift0=0.;int kind;need=1e9;
  for(int i=0;i<52;i++){
@@ -572,21 +626,23 @@ float riderShade(vec3 p){vec3 oc=riderPos-p;float b=dot(oc,sun);if(b<=0.)return 
 // A landmark: a wind turbine (kind 1), a sailing boat (2) or a smoking chimney (3), at most one to
 // a 512 m cell (see landmarks below).
 struct Mark{vec3 c;float kind,phase;}; // c: foot of the tower, the waterline amidships, or the chimney top
-bool markAt(vec4 r,vec2 site,bool hearths,out Mark m){ // hearths: whether chimneys are wanted too
+bool markAt(vec4 r,vec2 site,out Mark m){ // the turbine or the boat
  vec4 A=mA(site);m.c=vec3(site.x,0.,site.y);m.phase=TAU*r.y;m.kind=2.;
  if(A.r<-6.){ // a boat sails a circle 80 m across the open water around its site, at 4 m/s
   if(A.r>-70.||A.g>.075||r.x>.75||A.a<.22)return false;
   float a=m.phase+clock*.05*(r.y>.5?1.:-1.);m.c.xz+=80.*vec2(cos(a),sin(a));return true;}
  float farm=mB(site).g;
  if(abs(A.b)<=.03&&A.g<=.09&&A.r>=4.&&A.a>=.22&&!cityHas(cityAt(site))&&r.x<=(.25+.75*farm)*smoothstep(.45,.6,wn(site,5))){m.kind=1.;m.c.y=terrain(site,A,0.,7.);return true;}
- if(!hearths||A.b<.06&&farm<.3)return false;
- Lot b;vec2 at=site; // a house on or beside the site keeps a fire in
- if(!(lot(at,b)&&b.roof>0.)){at.x+=32.;if(!(lot(at,b)&&b.roof>0.)){at.y+=32.;if(!(lot(at,b)&&b.roof>0.)){at.x-=32.;if(!(lot(at,b)&&b.roof>0.))return false;}}}
- m.kind=3.;m.c=vec3(at.x-b.q.x+.5*b.hw.x,b.base+b.top+b.roof+.9,at.y-b.q.y);return true;}
+ return false;}
+bool hearthAt(vec2 site,inout Mark m){ // failing those, a house on or beside the site keeps a fire in
+ vec4 A=mA(site);if(A.r<-6.||A.b<.06&&mB(site).g<.3)return false;
+ for(int i=0;i<4;i++){Lot b;vec2 at=site+32.*vec2(i==1||i==2,i>1);
+  if(lot(at,mA(at).b,b)&&b.roof>0.){m.kind=3.;m.c=vec3(b.at.x,b.base+b.top+b.roof+.9,b.at.y);return true;}}
+ return false;}
 // How much sun reaches p past the turbine or the boat of the 512 m cell ci: 1 in the open.
 float markShade(vec3 p,ivec2 ci){
  vec4 r=hash4(ci+originK*8+ivec2(11,5));vec2 site=(vec2(ci)+.2+.6*r.zw)*512.,w=site-p.xz,sd=sun.xz;float hl2=dot(sd,sd);Mark m;
- if(hl2<1e-4||abs(w.x*sd.y-w.y*sd.x)>125.*sqrt(hl2)||dot(w,sd)<-125.*sqrt(hl2)||!markAt(r,site,false,m))return 1.;
+ if(hl2<1e-4||abs(w.x*sd.y-w.y*sd.x)>125.*sqrt(hl2)||dot(w,sd)<-125.*sqrt(hl2)||!markAt(r,site,m))return 1.;
  vec3 q=p-m.c;float s=1.;
  if(m.kind<1.5){ // the tower, then the three blades where the sun's ray crosses the plane they turn in
   float tt=clamp(-dot(q.xz,sd)/hl2,0.,1e4),y=q.y+sun.y*tt;
@@ -637,6 +693,7 @@ vec3 shadeLand(vec3 p,vec3 rd,float t){
  float e=max(.12,.0011*t),fo=octsN(t);
  float g=terrain(l,A,des*smoothstep(NEAR,NEAR*.6,t),octs(t));
  vec2 cu=cityAt(l);bool town=cityHas(cu);float tall=town?texelFetch(cityTop,ivec2(cu*.25),0).b*510.:0.,built=step(.5,tall); // tall: the highest roof within 128 m of here in a surveyed city · built: there is one
+ float bwd;cityChannel(l,bwd);float strand=town?max(smoothstep(2.45,2.,p.y)*smoothstep(.2,.5,sand),smoothstep(.93,.98,sand)):0.;built*=1.-strand; // strand: on a mapped beach
  vec2 gd=town&&city.w>0.?cityGround(cu):vec2(99.,1.);float cover=B.b*smoothstep(.1,.5,gd.y),deck=0.; // gd: metres to mapped water, mapped tree cover · deck: on a street or its pavement
  vec3 n,v=vec3(0.,p.y-g,0.);
  bool wood=treeAt(l,A,B,g,t,tr)&&v.y>.25;
@@ -688,33 +745,39 @@ vec3 shadeLand(vec3 p,vec3 rd,float t){
  vec3 rock=mix(mix(vec3(.2,.19,.185),vec3(.25,.2,.15),n300),vec3(.4,.19,.09),max(des,.75*smoothstep(.5,.2,lush)*smoothstep(.42,.6,T)))*(.55+.8*n8)*(1.+1.5*strata);
  float rk=smoothstep(.15,.33,slope+.16*(n8-.5)+.05*strata-.3*des*(1.-smoothstep(.1,.35,A.g))),sn=cold*smoothstep(.6,.3,slope);
  c=mix(c,rock,rk);
- c=mix(c,mix(vec3(.5,.42,.29),vec3(.72,.66,.52),smoothstep(.5,.85,T))*(.9+.2*n1),smoothstep(2.4,.9,p.y+1.5*(n8-.5))*(1.-built)); // low ground in a city is not a beach
+ c=mix(c,mix(vec3(.5,.42,.29),vec3(.72,.66,.52),smoothstep(.5,.85,T))*(.9+.2*n1),smoothstep(2.4,.9,p.y+1.5*(n8-.5))*(1.-built)*(1.-smoothstep(.06,.15,u))); // low ground in a city is not a beach
  if(p.y<1.2&&A.r<30.&&T>.12&&built<.5){ // the sea's edge: wet sand, and the film of each wave running up and draining back
   float run=.06+.34*(.5+.5*sin(clock*1.1+6.*wn(l,24)));
   c*=mix(1.,.6,smoothstep(.8,.3,p.y));
   c=mix(c,vec3(.8,.86,.86),.8*smoothstep(run,run-.08,p.y)*(.55+.45*n1)*smoothstep(.12,.2,T));}
+ c=mix(c,vec3(.72,.65,.5)*(.88+.14*n8+.1*n1),strand*smoothstep(.6,1.5,p.y)); // the sand of a mapped beach
  c=mix(c,vec3(.80,.85,.93)*(.92+.1*blown+.06*n1),sn);
  // streets, pavements and gardens
  float um=smoothstep(.06,.15,u);
  if(um>0.){
-  vec2 q=l-floor(l/32.)*32.,k=min(q,32.-q);float ed=min(k.x,k.y);
-  vec3 uc=mix(c*.9,vec3(.25,.25,.26)*(.8+.4*n1),smoothstep(.45,.7,u));
-  uc=mix(uc,vec3(.34,.33,.31),smoothstep(3.9,3.5,ed));
-  uc=mix(uc,vec3(.04,.04,.045)*(.8+.4*n1),smoothstep(2.7,2.5,ed));
-  uc=mix(uc,vec3(.6,.5,.15),step(ed,.12)*step(.5,fract((k.x<k.y?q.y:q.x)/6.))*exp(-t/300.));
-  if(t<800.&&ed<2.6&&u>.12&&!wood){ // cars on the streets, headlamps on after dark
-   float busy=.08+.3*smoothstep(.2,.8,u),fade=smoothstep(800.,500.,t);vec3 glow=vec3(0);vec4 car=vec4(0);vec2 lq=q-32.*step(16.,q);
-   if(k.x<2.6)car=traffic(lq.x,l.y,originK.y,int(floor((l.x+16.)/32.))+originK.x*128,busy,night,glow);
-   if(k.y<2.6&&car.a<.5)car=traffic(lq.y,l.x,originK.x,int(floor((l.y+16.)/32.))+originK.y*128+7777,busy,night,glow);
+  Block k;blockAt(l,k);bool sq=square(k,u);vec2 a=k.w-k.lo,b=k.hi-k.w,ka=a-roadLo(k),kb=b-roadHi(k); // to the middle of the street, and to its kerb, on either hand
+  float ed=min(min(ka.x,ka.y),min(kb.x,kb.y));
+  vec3 uc=mix(c*.95,vec3(.27,.265,.255)*(.8+.4*n1),sq?0.:smoothstep(.42,.62,u));
+  if(sq){vec2 m=abs(k.w-.5*(k.lo+k.hi));uc=mix(uc,vec3(.5,.44,.33)*(.85+.3*n1),smoothstep(1.9,1.5,min(min(m.x,m.y),abs(length(m)-11.))));} // a public garden, with paths across it and round the middle
+  uc=mix(uc,vec3(.36,.35,.33)*(.9+.2*n1),smoothstep(2.5,2.2,ed));
+  uc=mix(uc,vec3(.05,.05,.054)*(.8+.4*n1),smoothstep(.12,-.12,ed));
+  bool alongX=min(ka.x,kb.x)<min(ka.y,kb.y);vec2 h=mix(a,b,lessThan(b,a)),sg=mix(vec2(1),vec2(-1),lessThan(b,a));
+  float lat=alongX?h.x*sg.x:h.y*sg.y,wide=alongX?(b.x<a.x?roadHi(k).x:roadLo(k).x):(b.y<a.y?roadHi(k).y:roadLo(k).y);vec2 far2=k.org+turned(k.w,k.flip);float run=(alongX!=k.flip)?far2.y:far2.x;
+  if(ed<0.)uc=mix(uc,vec3(.62,.6,.52),(1.-smoothstep(.1,.14,wide>5.?abs(abs(lat)-3.2):abs(lat)))*step(.5,fract(run/6.))*step(3.,max(min(h.x,h.y),0.)+3.)*step(4.2,max(h.x,h.y))*exp(-t/260.));
+  if(t<800.&&ed<0.&&u>.1&&!wood){ // cars on the streets, headlamps on after dark
+   float busy=(.08+.3*smoothstep(.2,.8,u))*(wide>5.?1.5:1.),fade=smoothstep(800.,500.,t),in2=wide>5.&&abs(lat)>3.2?1.:0.;vec3 glow=vec3(0);
+   vec2 line=k.org+turned(k.w-(alongX?vec2(lat,0.):vec2(0.,lat)),k.flip);bool ns=alongX!=k.flip; // ns: the street runs along the plan's z
+   int street=ns?int(floor((line.x+16.)/32.))+originK.x*128:int(floor((line.y+16.)/32.))+originK.y*128+7777;
+   vec4 car=traffic(lat-sign(lat)*3.2*in2,run,ns?originK.y:originK.x,street*2+int(in2)*5003,busy,night,glow);
    uc=mix(uc,car.rgb,car.a*fade);emit+=glow*fade*um;}
-  c=mix(c,uc,um);
-  emit+=night*um*vec3(1.,.62,.28)*(.5*exp(-dot(k,k)/40.)+.1*exp(-ed*ed/9.))*(wood?.3:1.);}
+  c=mix(c,uc,um);um*=max(smoothstep(.42,.62,u)*(sq?0.:1.),smoothstep(2.5,2.2,ed));
+  vec2 lampAt=vec2(ed-.6,mod(run,28.)-14.);emit+=night*smoothstep(.06,.15,u)*vec3(1.,.62,.28)*(.75*exp(-dot(lampAt,lampAt)/26.)+.1*exp(-ed*ed/9.))*(wood?.3:1.);}
  // trees: individual crowns nearby, a canopy colour far away
  c=mix(c,vec3(.04,.06,.025)*(.7+.6*n8),.75*smoothstep(.3,.9,cover)*(1.-cold));
  float paved=0.;
  if(town){float kb=cityKerb(cu); // the surveyed city: its streets where they really run, pavements beside them and at the foot of the walls
    deck=smoothstep(3.4,2.8,kb);
-   paved=max(max(max(deck,smoothstep(7.,5.,gd.x)),smoothstep(2.2,1.2,cityWall(cu))),.85*smoothstep(22.,55.,tall-g))*(1.-sn); // among towers the open ground is plaza, not lawn
+   paved=max(max(max(deck,smoothstep(7.,5.,gd.x)),smoothstep(2.2,1.2,cityWall(cu))),.85*smoothstep(22.,55.,tall-g)*smoothstep(.16,.06,slope)*(1.-smoothstep(.1,.5,city.w>0.?gd.y:0.)))*(1.-sn)*(1.-strand); // among towers the open ground is plaza, not lawn
    c=mix(c,vec3(.33,.32,.3)*(.85+.3*n1),paved);
    float dry=smoothstep(-1.3,-.6,gd.x); // no street lies on the water: there it is a bridge overhead
    deck*=dry;c=mix(c,vec3(.045,.045,.05)*(.8+.4*n1),smoothstep(.2,-.2,kb)*(1.-sn)*dry);
@@ -792,9 +855,9 @@ vec3 shadeCity(vec3 p,vec3 rd,float t){
   if(s>-1.3)n=edge?vec3(gn.x,0.,gn.y):normalize(vec3(-rd.x,0.,-rd.z));
   else{vec2 f=fract(cu)-.5;n=abs(f.x)>abs(f.y)?vec3(sign(f.x),0,0):vec3(0,0,sign(f.y));} // the wall of a taller neighbour runs along the grid
   if(dot(n,rd)>0.)n=-n;
-  float along=dot(la,vec2(-n.z,n.x)),style=r.w;
+  float along=abs(n.x)>abs(n.z)?la.y:la.x,style=r.w; // counted along the axis the wall lies nearest: measured along the wall itself, the least wobble in n would scatter the windows
   if(stone)house=false;
-  bool curtain=tower?style<(cityLook>1.5?.4:.55):stone?style<.05:!house&&style<.15,shop=stone&&!curtain&&H>12.&&y<3.9;
+  bool curtain=tower?style<(cityLook>2.5?.3:cityLook>1.5?.4:.55):stone?style<.05:!house&&style<.15,shop=stone&&!curtain&&H>12.&&y<3.9;
   if(palace){curtain=false;shop=false;}
   if(curtain)stone=false;
   vec2 wc=house?vec2(along/2.4,-yy/3.):curtain?vec2(along/1.6,-yy/3.7):stone?vec2(along/2.3,-yy/3.1):vec2(along/2.6,-yy/3.4),wi=floor(wc),wf=wc-wi;
@@ -806,7 +869,10 @@ vec3 shadeCity(vec3 p,vec3 rd,float t){
   if(house)c=k<.22?vec3(.74,.72,.68):k<.4?vec3(.72,.64,.47):k<.52?vec3(.45,.53,.6):k<.62?vec3(.47,.55,.42):k<.72?vec3(.7,.45,.4):k<.82?vec3(.75,.62,.3):k<.92?vec3(.42,.42,.43):vec3(.3,.2,.14);
   else if(tower)c=vec3(.55,.53,.5)*(.7+.5*k);
   else c=style<.5?vec3(.5,.49,.46)*(.7+.6*k):style<.8?vec3(.42,.25,.17)*(.7+.5*k):vec3(.62,.56,.45)*(.75+.4*k);
-  if(cityLook>1.5&&!curtain)c=(style<.62?mix(vec3(.3,.13,.08),vec3(.4,.21,.13),k):style<.8?vec3(.2,.12,.09)*(.8+.5*k):vec3(.52,.45,.34)*(.75+.35*k));
+  if(cityLook>2.5&&!curtain){ // Rio: white and cream flats with balconies along every floor, painted houses on the hills
+   c=house?(k<.4?vec3(.7,.66,.58):k<.55?vec3(.45,.21,.12):k<.68?vec3(.72,.5,.28):k<.8?vec3(.42,.58,.62):k<.9?vec3(.72,.42,.36):vec3(.5,.6,.38)):style<.55?vec3(.74,.72,.67)*(.85+.2*k):style<.75?vec3(.7,.6,.45)*(.8+.3*k):style<.88?vec3(.56,.4,.28)*(.8+.4*k):vec3(.5,.55,.58);
+   if(!house){float fy=fract(-yy/3.4),bal=step(.22,r.x)*step(fy,.3)*step(.14,fract(along/5.2+r.y))*step(4.,y);c=mix(c*.94,vec3(.8,.79,.76),.8*bal*(1.-far));c*=1.-.35*smoothstep(.3,.36,fy)*smoothstep(.5,.4,fy)*step(.22,r.x)*step(4.,y)*(1.-far);}}
+  else if(cityLook>1.5&&!curtain)c=(style<.62?mix(vec3(.3,.13,.08),vec3(.4,.21,.13),k):style<.8?vec3(.2,.12,.09)*(.8+.5*k):vec3(.52,.45,.34)*(.75+.35*k));
   float rate=(house?.45:.3*(.4+1.3*fract(r.x*17.)))*night;
   if(stone){ // cut limestone, cream to buff: iron balconies along the second floor and under the eaves, a cornice, shops at street level
    c=mix(vec3(.43,.34,.21),vec3(.58,.5,.36),k)*(1.+.12*smoothstep(.55,.2,yy));
@@ -845,31 +911,38 @@ vec3 shadeCity(vec3 p,vec3 rd,float t){
   c=mix(c,vec3(.82,.86,.93),smoothstep(.3,.16,mA(l).a));
  }else{ // flat roofs: tar, gravel or pale membrane, with a kerb round the edge
   float q=fract(r.x*91.);
-  c=(q<.45?vec3(.2,.2,.21):q<.75?vec3(.42,.41,.39):house?vec3(.33,.2,.15):vec3(.6,.6,.58))*(.75+.5*n1)*(.8+.4*hash(ivec2(floor(la/3.5))+ivec2(r.zw*999.)));
+  c=(q<.45?vec3(.2,.2,.21):q<.75?vec3(.42,.41,.39):house?vec3(.33,.2,.15):vec3(.6,.6,.58));if(cityLook>2.5&&house&&q<.7)c=vec3(.46,.2,.11)*(.8+.5*k);
+  c*=(.75+.5*n1)*(.8+.4*hash(ivec2(floor(la/3.5))+ivec2(r.zw*999.)));
   c=mix(c,vec3(.34),smoothstep(-1.1,-.6,s));
   c=mix(c,vec3(.82,.86,.93),smoothstep(.3,.16,mA(l).a));}
- float ndl=max(dot(n,sun),0.),sh=ndl>0.?shadow(p+n*(.12+.002*t),sun,t):0.;
- vec3 col=c*(sunColor*ndl*sh*cloudShade(p)+skyLight(n)*(n.y>.5?1.:.55+.45*smoothstep(0.,8.,y)));
+ sunny=c*sunColor*max(dot(n,sun),0.)*cloudShade(p)*(1.-win*.92);from=p+n*(.12+.002*t);
+ vec3 col=c*(skyLight(n)*(n.y>.5?1.:.55+.45*smoothstep(0.,8.,y)));
  return mix(col,glass,win*.92)+emit;}
 vec3 shadeBuilding(vec3 p,vec3 rd,float t){
  if(cityHas(cityAt(p.xz)))return shadeCity(p,rd,t);
- Lot b;if(!lot(p.xz,b))return shadeLand(p,rd,t);
+ Lot b;if(!lot(p.xz,mA(p.xz).b,b))return shadeLand(p,rd,t);
  float T=mA(p.xz).a,night=weather.x,y=p.y-b.base,n1=wn(p.xz,4096),snowy=smoothstep(.3,.16,T);
- bool house=b.roof>0.,upper=b.tier>0.&&y>b.top+.06;
- vec2 hw=upper?b.hw*.62:b.hw,dq=abs(b.q)-hw;
- float lid=house?b.top+b.roof*max(0.,1.-abs(b.q.y)/hw.y):upper?b.top+b.tier:b.top;
+ bool house=b.roof>0.,upper=b.tier>0.&&y>b.top+.06,shed=upper&&b.tier<3.5,warm=T>.6&&(city.z<=0.||cityLook>2.5),shop=!house&&!upper&&y<4.; // shed: the lift house on a flat roof · warm: tiled and whitewashed country
+ vec2 hw=upper?b.hw*b.up:b.hw,dq=abs(b.q)-hw;vec4 ax=b.ax;
+ float lid=house?b.top+b.roof*pitch(b):upper?b.top+b.tier:b.top;
  vec3 n=vec3(0,1,0),c,glass=vec3(0),emit=vec3(0);float win=0.,far=smoothstep(350.,1000.,t);
  if(max(dq.x,dq.y)>-.1&&y<lid-.07){
-  bool xf=dq.x>dq.y;n=xf?vec3(sign(b.q.x),0,0):vec3(0,0,sign(b.q.y));
+  bool xf=dq.x>dq.y;vec2 nn=normalize(xf?ax.xy*sign(b.q.x):ax.zw*sign(b.q.y));n=vec3(nn.x,0.,nn.y);
   float along=xf?b.q.y:b.q.x,style=fract(b.r.w*13.7),k=b.r.y;
-  bool curtain=!house&&style<.4;
+  bool curtain=!house&&style<(b.top+b.tier>40.?.5:.12);
   vec2 wc=house?vec2(along/2.4+.5,y/2.9):vec2(along/2.6+.5,y/3.3),wi=floor(wc),wf=wc-wi;
   win=curtain?smoothstep(.03,.06,wf.x)*smoothstep(.97,.94,wf.x)*smoothstep(.3,.33,wf.y)*smoothstep(.985,.96,wf.y)
    :smoothstep(.2,.26,wf.x)*smoothstep(.8,.74,wf.x)*smoothstep(.3,.36,wf.y)*smoothstep(.86,.8,wf.y);
   if(house)win*=step(y,b.top)*step(.8,y);
   win=mix(win,curtain?.78:house?.2:.3,far);
-  if(house)c=b.u<.06?(k<.5?vec3(.36,.07,.045):vec3(.7,.68,.63)):k<.3?vec3(.72,.7,.65):k<.5?vec3(.66,.56,.38):k<.68?vec3(.38,.17,.11):k<.84?vec3(.4,.47,.52):vec3(.27,.18,.1);
-  else c=curtain?vec3(.2,.22,.25):style<.75?vec3(.5,.49,.46)*(.7+.6*k):vec3(.42,.25,.17)*(.7+.5*k);
+  if(shop){win=smoothstep(.06,.1,abs(fract(along/5.2)-.5)*-1.+.5)*step(.5,y)*step(y,3.1);}
+  if(shed)win=0.;
+  if(house&&warm)c=k<.55?vec3(.76,.72,.64):k<.72?vec3(.74,.55,.32):k<.86?vec3(.7,.42,.3):vec3(.45,.6,.62);
+  else if(house)c=b.u<.06?(k<.5?vec3(.36,.07,.045):vec3(.7,.68,.63)):k<.3?vec3(.72,.7,.65):k<.5?vec3(.66,.56,.38):k<.68?vec3(.38,.17,.11):k<.84?vec3(.4,.47,.52):vec3(.27,.18,.1);
+  else if(shed)c=vec3(.4,.39,.37);
+  else c=curtain?vec3(.2,.22,.25):style<.45?vec3(.6,.56,.48)*(.75+.4*k):style<.62?vec3(.4,.2,.13)*(.75+.5*k):style<.74?vec3(.62,.48,.3)*(.8+.3*k):style<.86?vec3(.5,.52,.54)*(.75+.4*k):vec3(.66,.64,.6)*(.8+.25*k);
+  if(!house&&!curtain&&!shed){float top=lid-y,band=smoothstep(.12,.05,abs(fract(y/3.3)-.06));c*=1.-.16*band*(1.-far);c=mix(c,c*1.25+.03,step(top,1.1));if(warm&&style>.3&&!xf){float bal=step(fract(y/3.3),.3)*step(.12,fract(along/7.8))*step(4.,y);c=mix(c,vec3(.72,.7,.66),.7*bal*(1.-far));}}
+  if(shop){float q=fract(b.r.w*41.);vec3 awn=q<.25?vec3(.5,.07,.05):q<.5?vec3(.06,.22,.13):q<.75?vec3(.08,.13,.32):vec3(.6,.42,.1);c=mix(c*.8,awn,step(3.1,y)*(1.-far));}
   c*=.85+.3*n1;
   float rate=(house?.5:.3*(.4+1.3*fract(b.r.x*17.)))*night,on=mix(step(hash(ivec2(wi)+ivec2(b.r.zw*8192.)+(xf?7:0)),rate),rate,far);
   vec3 rf=reflect(rd,n);float hue=fract(b.r.y*29.),fres=.1+.9*pow(1.-max(dot(-rd,n),0.),4.);
@@ -878,15 +951,16 @@ vec3 shadeBuilding(vec3 p,vec3 rd,float t){
   if(curtain)c=mix(vec3(.2,.22,.25),tintG*.14,step(wf.y,.28));
   emit=win*on*mix(vec3(1.,.7,.36),vec3(.8,.85,1.),step(.85,fract(b.r.y*53.)))*1.4;
  }else if(house){
-  float k=fract(b.r.x*91.);n=normalize(vec3(0.,hw.y,sign(b.q.y)*b.roof));
-  c=(k<.4?vec3(.4,.14,.075):k<.75?vec3(.11,.12,.14):vec3(.2,.13,.085))*(.8+.4*n1);
+  float k=fract(b.r.x*91.);bool rx=b.r.w<.6;vec2 nn=(rx?ax.xy*sign(b.q.x):ax.zw*sign(b.q.y))*b.roof;n=normalize(vec3(nn.x,rx?hw.x:hw.y,nn.y));
+  c=(warm&&k<.85?vec3(.5,.2,.1)*(.8+.5*k):k<(city.z>0.?.2:.4)?vec3(.4,.14,.075):k<.75?vec3(.11,.12,.14):vec3(.2,.13,.085))*(.8+.4*n1);
   c=mix(c,vec3(.82,.86,.93),snowy);
  }else{
-  c=vec3(.2,.2,.21)*(.75+.5*n1)*(.75+.5*hash(ivec2(floor(b.q/3.5))+ivec2(b.r.zw*999.)));
+  float q=fract(b.r.x*53.);c=(q<.4?vec3(.22,.22,.23):q<.7?vec3(.42,.4,.37):q<.85?vec3(.55,.54,.51):vec3(.3,.2,.15))*(.75+.5*n1)*(.8+.4*hash(ivec2(floor(b.q/3.5))+ivec2(b.r.zw*999.)));
+  if(q>.9&&!upper&&b.top>9.)c=mix(c,vec3(.07,.14,.04)*(.6+.8*n1),step(max(dq.x,dq.y),-1.6)); // a roof garden
   c=mix(c,vec3(.32),step(-.7,max(dq.x,dq.y)));
   c=mix(c,vec3(.82,.86,.93),snowy);}
- float ndl=max(dot(n,sun),0.),sh=ndl>0.?shadow(p+n*(.12+.002*t),sun,t):0.;
- vec3 col=c*(sunColor*ndl*sh*cloudShade(p)+skyLight(n)*(n.y>.5?1.:.55+.45*smoothstep(0.,8.,y)));
+ sunny=c*sunColor*max(dot(n,sun),0.)*cloudShade(p)*(1.-win*.92);from=p+n*(.12+.002*t);
+ vec3 col=c*(skyLight(n)*(n.y>.5?1.:.55+.45*smoothstep(0.,8.,y)));
  return mix(col,glass,win*.92)+emit;}
 // Puddled iron under brown paint, darker towards the ground as it is really painted, and floodlit gold after dark.
 vec3 shadeTower(vec3 p,vec3 rd,float t){
@@ -901,8 +975,8 @@ vec3 shadeTower(vec3 p,vec3 rd,float t){
  if(floorAt){ // the galleries: a frieze of small arches round each floor, their decks grey
   if(n.y>.5){c=vec3(.2,.195,.19);lamp=.1;}
   else{float ar=smoothstep(.2,.3,abs(fract(dot(q.xz,abs(n.x)>abs(n.z)?vec2(0,1):vec2(1,0))/2.2)-.5));c=mix(c*1.25,c*.5,ar*step(abs(fract(y*.4)-.5),.36));lamp=.5;}}
- float ndl=max(dot(n,sun),0.),sh=ndl>0.?shadow(p+n*(.15+.003*t),sun,t):0.;
- return c*(sunColor*ndl*sh*cloudShade(p)+skyLight(n))+night*lamp*vec3(1.,.6,.2)*(.75+.25*n.y);}
+ sunny=c*sunColor*max(dot(n,sun),0.)*cloudShade(p);from=p+n*(.15+.003*t);
+ return c*(skyLight(n))+night*lamp*vec3(1.,.6,.2)*(.75+.25*n.y);}
 // Stone bridges: the street carries on over the deck, between parapets.
 vec3 shadeBridge(vec3 p,vec3 rd,float t){
  vec2 l=p.xz,cu=cityAt(l),k=vec2(1,-1)*(.12+.002*t);
@@ -914,8 +988,8 @@ vec3 shadeBridge(vec3 p,vec3 rd,float t){
   if(kb<2.6)c=kb>.1?vec3(.33,.32,.3)*(.85+.3*n1):vec3(.045,.045,.05)*(.8+.4*n1);
   emit=night*vec3(1.,.62,.28)*.22*smoothstep(5.,-3.,kb);}
  else if(n.y<-.2)c*=.6;
- float ndl=max(dot(n,sun),0.),sh=ndl>0.?shadow(p+n*(.15+.003*t),sun,t):0.;
- return c*(sunColor*ndl*sh*cloudShade(p)+skyLight(n)*(n.y<-.2?.5:1.))+emit;}
+ sunny=c*sunColor*max(dot(n,sun),0.)*cloudShade(p);from=p+n*(.15+.003*t);
+ return c*(skyLight(n)*(n.y<-.2?.5:1.))+emit;}
 // The Arc de Triomphe: pale limestone, sculpture on its piers, a frieze under the cornice, coffers in its vaults; floodlit after dark.
 vec3 shadeArc(vec3 p,vec3 rd,float t){
  vec3 q=arcAt(p);vec2 k=vec2(1,-1)*(.04+.0015*t);
@@ -935,8 +1009,8 @@ vec3 shadeArc(vec3 p,vec3 rd,float t){
   else if(q.y>23.&&q.y<31.5&&a.x>9.5&&a.x<20.5&&a.z>10.5)c*=.6+.6*n3(q*vec3(1.8,.9,1.8));     // the reliefs above them
   else if(q.y>39.6&&q.y<47.4)c*=.74+.26*step(.3,abs(fract((a.z>10.5?q.x:q.z)/2.95)-.5));     // the attic, a shield to each bay
  }
- float ndl=max(dot(n,sun),0.),sh=ndl>0.?shadow(p+n*(.15+.003*t),sun,t):0.;
- return c*(sunColor*ndl*sh*cloudShade(p)+skyLight(n)*(inMain||inSide?.6:1.)+night*vec3(1.,.8,.55)*(inMain||inSide?.75:.5)*(.6+.4*smoothstep(50.,0.,q.y)));}
+ sunny=c*sunColor*max(dot(n,sun),0.)*cloudShade(p);from=p+n*(.15+.003*t);
+ return c*(skyLight(n)*(inMain||inSide?.6:1.)+night*vec3(1.,.8,.55)*(inMain||inSide?.75:.5)*(.6+.4*smoothstep(50.,0.,q.y)));}
 // Notre-Dame: cleaned limestone under lead roofs, stained glass in every bay and in the three roses, the portals and the gallery of kings on the west front.
 vec3 shadeNotre(vec3 p,vec3 rd,float t){
  vec3 q=notreAt(p);vec2 k=vec2(1,-1)*(.04+.0015*t);
@@ -968,8 +1042,8 @@ vec3 shadeNotre(vec3 p,vec3 rd,float t){
  else if(bay>.42&&(r>6.5&&r<7.6&&q.y>21.5&&q.y<33.2||r>24.&&q.y>3.5&&q.y<11.)&&abs(g.y)<.5){   // a tall window to each bay, high and low
   glass=1.;tint=mix(vec3(.08,.14,.5),vec3(.45,.08,.12),step(.6,fract(floor(q.x/6.5)*.37+q.y*.21)));c*=step(.08,abs(bay-.72));}
  if(glass>0.){c=mix(c,tint*.25,.85);lamp=.2;}
- float ndl=max(dot(n,sun),0.),sh=ndl>0.?shadow(p+n*(.15+.003*t),sun,t):0.;
- return c*(sunColor*ndl*sh*cloudShade(p)+skyLight(n)+night*lamp*vec3(1.,.82,.58))+glass*night*tint*1.6;}
+ sunny=c*sunColor*max(dot(n,sun),0.)*cloudShade(p);from=p+n*(.15+.003*t);
+ return c*(skyLight(n)+night*lamp*vec3(1.,.82,.58))+glass*night*tint*1.6;}
 // The Louvre's pyramids: clear glass in a lattice of steel. By day the sky stands in it; after dark it is lit from within.
 vec3 shadeGlass(vec3 p,vec3 rd,float t){
  vec3 q=pyrAt(p),a=abs(q),g;float u,s,cells;
@@ -983,7 +1057,7 @@ vec3 shadeGlass(vec3 p,vec3 rd,float t){
  glass+=night*vec3(1.,.7,.36)*(.45+.35*pane)*(.55+.45*smoothstep(1.,0.,s));
  vec3 steel=vec3(.17,.18,.19)*(sunColor*ndl*cloudShade(p)+skyLight(n))+night*vec3(.05,.035,.02);
  return mix(glass,steel,frame);}
-vec3 shadeHit(vec3 ro,vec3 rd,vec2 h,float lod){vec3 p=ro+rd*h.x;
+vec3 shadeSolid(vec3 p,vec3 rd,vec2 h,float lod){
  if(h.y>6.5)return shadeGlass(p,rd,h.x+lod);
  if(h.y>5.5)return shadeNotre(p,rd,h.x+lod);
  if(h.y>4.5)return shadeArc(p,rd,h.x+lod);
@@ -991,20 +1065,23 @@ vec3 shadeHit(vec3 ro,vec3 rd,vec2 h,float lod){vec3 p=ro+rd*h.x;
  if(h.y>2.5)return shadeTower(p,rd,h.x+lod);
  if(h.y>1.5)return shadeBuilding(p,rd,h.x+lod);
  return shadeLand(p,rd,h.x+lod);}
+vec3 shadeHit(vec3 ro,vec3 rd,vec2 h,float lod){sunny=vec3(0);vec3 c=shadeSolid(ro+rd*h.x,rd,h,lod);
+ return dot(sunny,sunny)>0.?c+sunny*shadow(from,sun,h.x+lod):c;}
 
 // ---------------------------------------------------------------- water
-vec3 shadeWater(vec3 p,vec3 rd,float t){
+struct Water{float depth,ice,fr;vec3 rf;}; // rf: the way the mirrored ray leaves
+Water waterAt(vec3 p,vec3 rd,float t){
  vec2 l=p.xz,w=clock*vec2(1.9,1.1);vec4 A=mA(l);
- float T=A.a,depth=max(-terrain(l,A,0.,min(octs(t),7.)),0.),ice=smoothstep(.2,.12,T),cs=cloudShade(p);if(city.w>1.5&&cityHas(cityAt(l)))depth*=5.;
- if(depth>20.&&t<2500.)cs*=markShadow(p);
+ float depth=max(-terrain(l,A,0.,min(octs(t),7.)),0.),ice=smoothstep(.2,.12,A.a);if(city.w>1.5&&cityHas(cityAt(l)))depth*=5.;
  vec2 gr=.10*noised((l+2.*w)/32.,originK*128).yz+.12*noised((l-w.yx)/6.4,originK*640).yz+.08*noised((l+w)/1.6,originK*2560).yz;
  gr*=(.3+.7*smoothstep(1.,25.,depth))*mix(1.,.35,smoothstep(200.,4000.,t))*(1.-ice);
  vec3 n=normalize(vec3(-gr.x,1.,-gr.y));
  float fr=.02+.98*pow(1.-max(dot(-rd,n),0.),5.);
- vec3 rf=reflect(rd,n);rf.y=abs(rf.y)+.015;rf=normalize(rf);
- vec3 refl=sky(rf,1.,true);
- vec2 h=march(p+vec3(0,.2,0),rf,2.,3000.,36,t);
- if(h.y>.5)refl=fogged(shadeHit(p+vec3(0,.2,0),rf,h,t),rf,h.x);
+ vec3 rf=reflect(rd,n);rf.y=abs(rf.y)+.015;
+ return Water(depth,ice,fr,normalize(rf));}
+vec3 shadeWater(vec3 p,float t,Water o,vec3 refl){ // refl: what the water mirrors
+ vec2 l=p.xz,w=clock*vec2(1.9,1.1);float T=mA(l).a,depth=o.depth,ice=o.ice,fr=o.fr,cs=cloudShade(p);vec3 rf=o.rf;
+ if(depth>20.&&t<2500.)cs*=markShadow(p);
  vec3 light=sunColor*max(sun.y,0.)*.6*cs+zenith*.7+fog*.25;
  vec3 body=mix(mix(vec3(.07,.22,.2),vec3(.04,.42,.4),smoothstep(.56,.82,T)),water,1.-exp(-depth*.15))*light;
  vec3 bed=mix(vec3(.5,.42,.29),vec3(.72,.66,.52),smoothstep(.5,.85,T))*light*(.65+.4*wn(l+3.*w,1700));
@@ -1015,7 +1092,7 @@ vec3 shadeWater(vec3 p,vec3 rd,float t){
  foam=max(foam,.26*smoothstep(.7,.9,.6*wn(l+3.*w,400)+.4*wn(l-w,1600))*smoothstep(8.,40.,depth)*(.35+.65*wn(l+w,4096))); // whitecaps
  if(depth>30.&&t<2500.){ // the wake of a boat sailing its circle: two spreading arms and churned water between them
   ivec2 ci=ivec2(floor(l/512.));vec4 r=hash4(ci+originK*8+ivec2(11,5));vec2 site=(vec2(ci)+.2+.6*r.zw)*512.,q=l-site;float rr=length(q);Mark m;
-  if(abs(rr-80.)<40.&&markAt(r,site,false,m)&&m.kind>1.5){
+  if(abs(rr-80.)<40.&&markAt(r,site,m)&&m.kind>1.5){
    float dir=r.y>.5?1.:-1.,back=mod((m.phase+clock*.05*dir-atan(q.y,q.x))*dir,TAU)*80.,x=rr-80.;
    if(back>7.&&back<130.)foam=max(foam,(.7*smoothstep(1.6,0.,abs(abs(x)-1.-.2*back))*exp(-back/40.)+smoothstep(1.2+.05*back,0.,abs(x))*exp(-back/28.))*(.55+.45*wn(l,4096)));}}
  body=mix(body,vec3(.9)*light,.85*foam);
@@ -1114,7 +1191,7 @@ float landmarks(vec3 ro,vec3 rd,float tmax,out vec3 col){
  vec2 tn=((vec2(ci)+step(0.,dir))*512.-ro.xz)/dir,dt=512./abs(dir);
  for(int i=0;i<10&&t0<best;i++){
   vec4 r=hash4(ci+originK*8+ivec2(11,5));vec2 site=(vec2(ci)+.2+.6*r.zw)*512.,w=site-ro.xz;Mark m;
-  if(abs(w.x*dir.y-w.y*dir.x)<95.*hl&&dot(w,dir)>-95.*hl&&markAt(r,site,t0<1800.,m)){
+  if(abs(w.x*dir.y-w.y*dir.x)<95.*hl&&dot(w,dir)>-95.*hl&&(markAt(r,site,m)||t0<1800.&&hearthAt(site,m))){
    bool mill=m.kind<1.5;vec3 o=ro-m.c-vec3(0.,mill?60.:10.,0.);float R=mill?62.:13.,b=dot(o,rd),disc=b*b-dot(o,o)+R*R,part=0.;
    if(m.kind>2.5){ // smoke: puffs that climb, swell and thin, leaning further over when a gust comes through
     disc=-1.;float lean=.5+1.1*gust(site);vec3 sc=(sunColor*.5*cloudShade(m.c)+1.3*skyLight(vec3(0,1,0)))*vec3(.8,.79,.78);
@@ -1140,11 +1217,11 @@ float landmarks(vec3 ro,vec3 rd,float tmax,out vec3 col){
 // ---------------------------------------------------------------- frame
 float topHeight(vec2 l){vec4 A=mA(l),B=mB(l);Tree tr;float g=max(terrain(l,A,B.r,10.),0.);
  if(treeAt(l,A,B,g,0.,tr)&&length(tr.q)<tr.rad+1.5)g+=1.06*tr.h;
- if(A.b>.01||B.g>.3){Lot b;if(lot(l,b)&&all(lessThan(abs(b.q),b.hw+1.5)))g=max(g,b.base+b.top+b.tier+b.roof);}
+ if(A.b>.01||B.g>.3){Lot b;if(lot(l,A.b,b)&&all(lessThan(abs(b.q),b.hw+1.8)))g=max(g,b.base+b.top+b.tier+b.roof);}
  if(city.z>0.){vec2 cu=cityAt(l);if(cityHas(cu)&&cityWall(cu)<1.5)g=max(g,cityRoof(cu)+(ZINC?MANSARD:0.));
   float wd;float cv=cityChannel(l,wd);if(wd<1.&&city.w<1.5&&cityKerb(cu)<4.2)g=max(g,g+cv+2.2);} // over a bridge, not under it
  ivec2 ci=ivec2(floor(l/512.));vec4 r=hash4(ci+originK*8+ivec2(11,5));vec2 site=(vec2(ci)+.2+.6*r.zw)*512.,w=l-site;Mark m;
- if(dot(w,w)<9100.&&markAt(r,site,false,m)){ // towers, the sweep of their blades, and masts
+ if(dot(w,w)<9100.&&markAt(r,site,m)){ // towers, the sweep of their blades, and masts
   if(m.kind>1.5){vec2 b=l-m.c.xz;if(dot(b,b)<120.)g=max(g,22.);}
   else if(abs(dot(w,WIND)+5.5)<7.&&abs(dot(w,vec2(-WIND.y,WIND.x)))<42.)g=max(g,m.c.y+122.);
   else if(dot(w,w)<80.)g=max(g,m.c.y+85.);}
@@ -1167,8 +1244,11 @@ void main(){
   float n=fract(hash(ivec2(gl_FragCoord.xy))+19.7771*(jit.x+.5)),tw=d.y<-1e-4?-eye.y/d.y:1e9; // n: a different place along each ray every frame
   vec2 h=march(eye,d,.6,min(FAR,tw),210,0.);gloom=damp=0.;
   if(h.y>.5||tw<FAR){vec2 sw=stormAt(eye.xz+d.xz*(h.y>.5?h.x:tw));gloom=sw.x;damp=sw.y;}
-  if(h.y>.5){c=shadeHit(eye,d,h,0.);depth=far=h.x;}
-  else if(tw<FAR){c=shadeWater(eye+d*tw,d,tw);depth=far=tw;}
+  bool wet=h.y<.5&&tw<FAR;Water wa;vec3 o=eye,dd=d; // on water, go on along the mirrored ray to what stands in it
+  if(wet){o=eye+d*tw;wa=waterAt(o,d,tw);dd=wa.rf;h=march(o+vec3(0,.2,0),dd,2.,3000.,36,tw);}
+  if(h.y>.5)c=shadeHit(wet?o+vec3(0,.2,0):o,dd,h,wet?tw:0.);
+  if(wet){c=shadeWater(o,tw,wa,h.y>.5?fogged(c,dd,h.x):sky(dd,1.,true));depth=far=tw;}
+  else if(h.y>.5)depth=far=h.x;
   c*=1.-.5*gloom;
   vec3 lc;float tm=min(depth,9000.),tl=landmarks(eye,d,tm,lc);
   if(tl<tm){c=lc;depth=far=tl;}
