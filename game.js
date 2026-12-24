@@ -2,7 +2,7 @@
 (() => {
   const $ = id => document.getElementById(id);
   const canvas = $('view'), params = new URLSearchParams(location.search);
-  const ORIGIN = 4096, ATLAS = World.atlas || 256, TEXEL = World.texel || 160, SPEED = 62, CEILING = 1000, CLEARANCE = 6, DAY = 960;
+  const ORIGIN = 4096, ATLAS = World.atlas || 256, TEXEL = World.texel || 160, SPEED = 62, CEILING = 1260, CLEARANCE = 6, DAY = 960;
   const BOOST = 1.3;   // extra speed at full boost
   const TURN = .85, CLIMB = 46;   // radians a second at full lock; metres a second up or down at full stick
   const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
@@ -14,7 +14,7 @@
 
   // Sky keyframes: Merlin's Glacier, Amber and Dusk atmospheres, plus night.
   const SKY = {
-    day: {fog: [.75, .89, .98], zenith: [.12, .28, .58], water: [.035, .15, .23]},
+    day: {fog: [.62, .8, .97], zenith: [.075, .225, .56], water: [.035, .15, .23]},
     amber: {fog: [.98, .59, .35], zenith: [.13, .34, .42], water: [.038, .18, .17]},
     dusk: {fog: [.57, .33, .45], zenith: [.042, .06, .18], water: [.047, .07, .14]},
     night: {fog: [.03, .045, .085], zenith: [.006, .01, .03], water: [.012, .022, .045]}
@@ -36,7 +36,7 @@
       zenith: sky.zenith,
       water: tint(sky.water, mix3(mix3([1, 1, 1], [.6, 1.25, 1.3], tropic), [.9, .78, .72], cold)),
       // night · cloud cover · haze density · ground mist, which gathers overnight and burns off as the sun climbs
-      weather: [sstep(.06, -.12, e), clamp(.2 + .55 * b.W - .35 * dry + .25 * cold, .05, .9), 7e-5 * (1 + .5 * dry + cold + .3 * b.W),
+      weather: [sstep(.06, -.12, e), clamp(.2 + .55 * b.W - .35 * dry + .25 * cold, .05, .9) * ((Places.all[Places.here] || {}).clear ? .35 : 1), 7e-5 * (1 + .5 * dry + cold + .3 * b.W),
         clamp(.3 + .9 * b.W - dry, 0, 1) * (tod < .36 ? sstep(.34, .1, e) : .35 * sstep(.3, .05, e) + .65 * sstep(.3, 1, (tod - .72) / .28))]
     };
   }
@@ -46,20 +46,26 @@
     speed: SPEED, boost: 0};
   const cam = {first: false, yaw: 0, pitch: .2, dist: 5.5, heading: fly.heading, lookYaw: 0, lookPitch: 0, ground: -1e9};
   const keys = new Set(), here = {}, force = {};   // force: RocketPup.force.cloud = .9 (or .storm, .mist) overrides the weather, for a look at it
-  let engine, time = 0, last = 0, tod = params.has('tod') ? Number(params.get('tod')) : .035, paused = false;
+  let engine, time = 0, last = 0, tod = params.has('tod') ? Number(params.get('tod')) : .085, paused = false;
 
   // ---- input
   addEventListener('keydown', e => {
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     if (e.code.startsWith('Arrow') || e.code === 'Space') e.preventDefault();
-    if (e.code === 'KeyM' && !e.repeat) muted = !muted;
-    keys.add(e.code); startSound();
+    startSound();
+    if (!e.repeat) {
+      if (e.code === 'KeyM') muted = !muted;
+      if (e.code === 'KeyC') return Sights.open();
+      if (e.code === 'KeyP') return snapshot();
+      if (photo && photo.taken && /^(Key[WASDQER]|Arrow|Space|Escape|Enter)/.test(e.code)) carryOn();
+      if (e.code === 'KeyQ') perform('left'); else if (e.code === 'KeyE') perform('right'); else if (e.code === 'KeyR') perform('loop');
+    }
+    keys.add(e.code);
   });
   addEventListener('keyup', e => keys.delete(e.code));
   addEventListener('blur', () => keys.clear());
   function setView(first) {
     cam.first = first; cam.lookYaw = 0; cam.lookPitch = first ? -.14 : 0;
-    $('mode').textContent = first ? 'First person' : 'Third person';
     $('swap').textContent = first ? 'click to step back out' : 'click to ride first person';
   }
   let drag = null;
@@ -72,7 +78,7 @@
     else { cam.yaw -= dx * .005; cam.pitch = clamp(cam.pitch + dy * .004, -.5, 1.35); }
   };
   canvas.onpointerup = canvas.onpointercancel = e => {
-    if (drag && e.type === 'pointerup' && drag.travel < 6 && performance.now() - drag.at < 450) setView(!cam.first);
+    if (drag && e.type === 'pointerup' && drag.travel < 6 && performance.now() - drag.at < 450) photo ? carryOn() : setView(!cam.first);
     drag = null;
   };
   canvas.addEventListener('wheel', e => { e.preventDefault(); cam.dist = clamp(cam.dist * Math.exp(clamp(e.deltaY, -300, 300) * .0015), 3.5, 28); }, {passive: false});
@@ -98,7 +104,7 @@
     hiss.connect(roar).connect(roarGain).connect(master);
     drone.connect(droneGain).connect(deep);
     master.connect(ctx.destination); hiss.start(); drone.start();
-    sound = {ctx, rumble, roar, roarGain, drone, droneGain, master};
+    sound = {ctx, buffer, rumble, roar, roarGain, drone, droneGain, master};
   }
   function engineSound() {
     if (!sound) return;
@@ -109,6 +115,27 @@
     set(sound.roar.frequency, 600 + 1000 * b);
     set(sound.drone.frequency, 44 + 40 * b + 5 * strain);
     set(sound.droneGain.gain, .05 + .07 * b);
+  }
+  // Everything else that is heard, made the same way: each is a few tones and puffs of noise, played once.
+  function play(name, far = 0) {
+    if (!sound || muted || sound.ctx.state !== 'running') return;
+    const ctx = sound.ctx, now = ctx.currentTime + .01, out = ctx.createGain(); out.connect(ctx.destination);
+    // a tone that glides through [seconds, hertz] and swells through [seconds, loudness], coloured by an optional filter
+    const chain = (src, at, len, loud, filter) => { const g = ctx.createGain(); g.gain.setValueAtTime(0, at); loud.forEach(([t, v]) => g.gain.linearRampToValueAtTime(v, at + t)); let n = src; for (const [type, f, q] of filter || []) { const b = ctx.createBiquadFilter(); b.type = type; b.frequency.value = f; b.Q.value = q; n.connect(b); n = b; } n.connect(g).connect(out); src.start(at); src.stop(at + len); };
+    const tone = (type, at, pitch, loud, filter, shake) => { const o = ctx.createOscillator(); o.type = type; o.frequency.setValueAtTime(pitch[0][1], at); pitch.slice(1).forEach(([t, f]) => o.frequency.exponentialRampToValueAtTime(f, at + t)); const len = loud[loud.length - 1][0] + .02;
+      if (shake) { const l = ctx.createOscillator(), d = ctx.createGain(); l.frequency.value = shake[0]; d.gain.value = shake[1]; l.connect(d).connect(o.frequency); l.start(at); l.stop(at + len); } chain(o, at, len, loud, filter); };
+    const puff = (at, loud, filter) => { const s = ctx.createBufferSource(); s.buffer = sound.buffer; const len = loud[loud.length - 1][0] + .02; chain(s, at, len, loud, filter); };
+    const bark = at => { tone('sawtooth', at, [[0, 330], [.035, 560], [.13, 260]], [[.012, .34], [.07, .26], [.15, 0]], [['bandpass', 950, 1.1]]); tone('square', at, [[0, 190], [.03, 300], [.12, 150]], [[.012, .12], [.13, 0]], [['lowpass', 900, .7]]); puff(at, [[.008, .22], [.05, .1], [.12, 0]], [['bandpass', 1500, .8]]); };
+    if (name === 'bark') { bark(now); if (Math.random() < .7) bark(now + .23); }
+    if (name === 'howl') for (const [k, v] of [[1, .2], [2.01, .07], [3, .03]]) tone(k === 1 ? 'triangle' : 'sine', now, [[0, 250 * k], [.5, 505 * k], [1.5, 480 * k], [2.3, 290 * k]], [[.25, v], [1.5, v], [2.35, 0]], [['lowpass', 1500, .7]], [5.5, 7 * k]);
+    if (name === 'crunch') for (let i = 0; i < 3; i++) puff(now + i * .07, [[.004, .3], [.05, 0]], [['bandpass', 1900 + 500 * Math.random(), 1.4]]);
+    if (name === 'crunch') tone('sine', now, [[0, 520 * 2 ** (Math.min(far, 14) / 12)], [.1, 780 * 2 ** (Math.min(far, 14) / 12)]], [[.01, .1], [.2, 0]]);
+    if (name === 'click') { puff(now, [[.002, .3], [.03, 0]], [['highpass', 2500, .7]]); puff(now + .09, [[.002, .22], [.04, 0]], [['highpass', 1800, .7]]); }
+    if (name === 'stamp') { puff(now, [[.004, .5], [.09, 0]], [['lowpass', 420, 1]]); [523, 659, 784, 1047].forEach((f, i) => tone('triangle', now + .12 + i * .075, [[0, f]], [[.01, .13], [.38, 0]])); }
+    if (name === 'whoosh') puff(now, [[.2, .26], [.75, 0]], [['bandpass', 900, .7]]);
+    if (name === 'chirp') for (let i = 0; i < 7; i++) tone('sine', now + Math.random() * .7, [[0, 2600 + 900 * Math.random()], [.05, 3900 + 700 * Math.random()], [.1, 2400]], [[.01, .045], [.11, 0]]);
+    if (name === 'thunder') { const d = Math.min(far / 340, 8), v = .7 * Math.exp(-far / 1700); puff(now + d, [[.03, v], [.35, .6 * v], [.6, .8 * v], [2.8, 0]], [['lowpass', 60 + 190 * Math.exp(-far / 900), .8]]); }
+    setTimeout(() => out.disconnect(), 13000);
   }
   document.addEventListener('visibilitychange', () => { if (sound) sound.ctx[document.hidden ? 'suspend' : 'resume'](); });
 
@@ -247,7 +274,7 @@
       for (let i = 0; i < 8; i++) {                                        // mostly ahead, where it will be seen
         const a = cam.heading + cam.yaw + (Math.random() - .5) * (i < 5 ? 1.6 : 6.28), r = 350 + 3200 * Math.sqrt(Math.random());
         const x = fly.x + Math.sin(a) * r, z = fly.z + Math.cos(a) * r;
-        if (stormy * stormAt(x, z) > .45) { strike.x = x; strike.z = z; strike.seed = Math.random() * 90; strike.age = 0; strike.wait = 1.5 + 7 * Math.random(); break; }
+        if (stormy * stormAt(x, z) > .45) { strike.x = x; strike.z = z; strike.seed = Math.random() * 90; strike.age = 0; strike.wait = 1.5 + 7 * Math.random(); play('thunder', r); break; }
       }
     }
     const t = strike.age;                                                  // a stroke and two fainter return strokes
@@ -257,14 +284,74 @@
 
   // ---- Rufus's face and tail: he blinks every few seconds, and his tongue comes out for a while and goes
   // back in. Boosting excites him: the tongue hangs right out and the tail wags twice as fast.
-  const face = {blink: 0, wink: 3, lick: 1, out: 1, swap: 4, wag: 0};
+  const face = {blink: 0, wink: 3, lick: 1, out: 1, swap: 4, wag: 0, glad: 0, dive: 0, bark: 0, howl: 0, song: 2, snack: 0, look: 0}; let soaked = 0;
   function expression(dt) {
     if ((face.wink -= dt) < -.17) face.wink = Math.random() < .2 ? .14 : 1.5 + 4.5 * Math.random();   // now and then twice in a row
     const t = -face.wink;
     face.blink = t < 0 ? 0 : t < .05 ? t / .05 : t < .09 ? 1 : Math.max(0, 1 - (t - .09) / .08);
     if ((face.swap -= dt) < 0) { face.out = 1 - face.out; face.swap = face.out ? 3 + 7 * Math.random() : .8 + 2.2 * Math.random(); }
-    face.lick += ((fly.boost > .3 ? 1.35 : face.out) - face.lick) * ease(9, dt);
-    face.wag = (face.wag + dt * 10 * (1 + fly.boost)) % (2000 * Math.PI);
+    face.lick += ((face.howl > 0 ? 0 : face.snack > 0 ? 1.2 : fly.boost > .3 ? 1.35 : face.out) - face.lick) * ease(9, dt);
+    face.glad = Math.max(0, face.glad - dt);
+    face.wag = (face.wag + dt * 10 * (1 + fly.boost + (face.glad > 0 ? 1.2 : 0))) % (2000 * Math.PI);
+    // his ears go flat in a dive, he sings along to a storm, barks when he is pleased and looks at whatever is worth it
+    face.dive += (clamp(-fly.vy / 40, 0, 1) - face.dive) * ease(5, dt);
+    face.bark = Math.max(0, face.bark - dt); face.snack = Math.max(0, face.snack - dt);
+    if (face.howl > 0) face.howl -= dt; else if (soaked > .45 && (face.song -= dt) < 0) { face.howl = 2.5; face.song = 13 + 14 * Math.random(); play('howl'); }
+    face.look += (Sights.gaze() * (face.howl > 0 || trick ? 0 : 1) - face.look) * ease(3, dt);
+    const b = face.bark, h = clamp(Math.min(face.howl, 2.5 - face.howl) * 4, 0, 1), jaw = Math.max(b > 0 ? Math.max(0, Math.sin(b * Math.PI / .23)) : 0, face.snack > 0 ? .7 * Math.abs(Math.sin(face.snack * 16)) : 0);
+    mood[0] = face.dive; mood[1] = face.howl > 0 ? h : 0; mood[2] = jaw; mood[3] = face.look;
+  }
+  const mood = [0, 0, 0, 0];
+  function praise() { face.glad = 2.5; if (face.bark <= 0 && face.howl <= 0) { face.bark = .46; play('bark'); } }
+
+  // ---- tricks: Q and E roll him right over, R takes him round a loop. They are drawn on top of the flight, which
+  // carries on underneath, so a trick never flies him into anything.
+  let trick = null;
+  function perform(kind) {
+    if (trick || paused || photo) return;
+    trick = {kind, t: 0, long: kind === 'loop' ? 2.1 : 1.05}; play('whoosh'); face.glad = 2;
+  }
+
+  // ---- the photo button: P stops the world, draws the view again and again at full detail until it is as good as it
+  // gets, and saves it. The view can still be turned, and P takes another; any flight key goes on from there.
+  let photo = null;
+  function snapshot() {
+    if (paused && !photo || Sights.reading) return;
+    photo = {left: 22, taken: false, scale: photo ? photo.scale : scale}; keys.clear(); play('click');
+    document.body.classList.add('still'); $('caption').textContent = 'Developing…';
+  }
+  function carryOn() { if (!photo) return; scale = photo.scale; photo = null; last = performance.now(); document.body.classList.remove('still'); }
+  function develop() {
+    scale = photo.left > 0 ? 1 : .7; tick(1e-6);
+    if (photo.left <= 0 || --photo.left > 0) return;
+    const copy = document.createElement('canvas'); copy.width = canvas.width; copy.height = canvas.height; copy.getContext('2d').drawImage(canvas, 0, 0);
+    copy.toBlob(blob => { const a = document.createElement('a'), at = new Date(), two = n => String(n).padStart(2, '0'); a.href = URL.createObjectURL(blob); a.download = `rufus-${Places.here}-${at.getFullYear()}${two(at.getMonth() + 1)}${two(at.getDate())}-${two(at.getHours())}${two(at.getMinutes())}${two(at.getSeconds())}.jpg`; if (!force.keep) a.click(); lastPhoto = blob; setTimeout(() => URL.revokeObjectURL(a.href), 20000); }, 'image/jpeg', .94);
+    photo.taken = true; document.body.classList.remove('flash'); void document.body.offsetWidth; document.body.classList.add('flash'); $('caption').textContent = 'Photo saved · drag to look round, P for another, any flight key to carry on';
+  }
+  let lastPhoto = null;
+
+  // The height of the ground at a point, as the shader draws it: the climate atlas and the fine relief laid over it.
+  // null where the atlas does not reach.
+  const relief = (x, z) => {
+    let X = x / 2048, Z = z / 2048, dx = 0, dz = 0, a = 0, b = 1;
+    for (let k = 0; k < 9; k++) {
+      const ix = Math.floor(X), iz = Math.floor(Z), f = X - ix, g = Z - iz, q = t => t * t * t * (t * (t * 6 - 15) + 10), e = t => 30 * t * t * (t * (t - 2) + 1), u = q(f), v = q(g), A = lattice(ix, iz), B = lattice(ix + 1, iz), C = lattice(ix, iz + 1), D = lattice(ix + 1, iz + 1), m = A - B - C + D;
+      dx += e(f) * (B - A + m * v); dz += e(g) * (C - A + m * u);
+      a += b * (A + (B - A) * u + (C - A) * v + m * u * v) / (1 + dx * dx + dz * dz); b *= .42;
+      [X, Z] = [2 * X + Z + .37, 2 * Z - X + .71];
+    }
+    return a;
+  };
+  function ground(x, z, bare) { // bare: without the dunes, which lie down round a landmark
+    if (!atlas.ready) return null;
+    const u = (x - atlas.x) / TEXEL + ATLAS / 2 - .5, v = (z - atlas.z) / TEXEL + ATLAS / 2 - .5, i = Math.floor(u), j = Math.floor(v), f = u - i, g = v - j;
+    if (i < 0 || j < 0 || i >= ATLAS - 1 || j >= ATLAS - 1) return null;
+    const at = (buf, c) => { const k = (j * ATLAS + i) * 4 + c, r = ATLAS * 4; return (buf[k] * (1 - f) + buf[k + 4] * f) * (1 - g) + (buf[k + r] * (1 - f) + buf[k + r + 4] * f) * g; };
+    const h = at(atlas.a, 0) + at(atlas.a, 1) * 900 * (relief(x, z) - .42), s = h > 0 ? h * h / (h + 5) : 0;
+    if (h < -300) return null;                                            // the real world's heights have not arrived here yet
+    if (bare || at(atlas.b, 0) < .01) return s;
+    const swell = (X, Z) => { const ix = Math.floor(X), iz = Math.floor(Z), q = t => t * t * t * (t * (t * 6 - 15) + 10), u = q(X - ix), v = q(Z - iz); return 1 - Math.abs(2 * ((lattice(ix, iz) * (1 - u) + lattice(ix + 1, iz) * u) * (1 - v) + (lattice(ix, iz + 1) * (1 - u) + lattice(ix + 1, iz + 1) * u) * v) - 1); };
+    return s + at(atlas.b, 0) * (15 * swell(x / 128, z / 512) ** 2 + 2.2 * swell(x / 32, z / 128));
   }
 
   // ---- heads-up display
@@ -319,12 +406,13 @@
   }
 
   const NOCITY = [0, 0, 0, 0], originK = new Int32Array(2), flag = [new Int32Array([0]), new Int32Array([1])], riderRot = new Float32Array(9);
-  let drawn = 0;
+  let drawn = 0, swing = 0;
   function frame(now) {
     requestAnimationFrame(frame);
     if (!pace(now)) return;
     const elapsed = (now - last) / 1000 || .016; last = now;
     if (paused) return;
+    if (photo) return develop();
     tick(Math.min(.05, elapsed));
     if (++frames === 120) stage = 'running'; else if (frames === 900 && recall()) note(null);   // a settled run clears an old reset
     if (drawn >= 0 && ++drawn >= 8 && performance.now() > 3200) { drawn = -1; document.body.classList.add('ready'); }   // the picture has settled and Rufus is aboard: lift the loading screen
@@ -349,6 +437,7 @@
     if (fly.y < floor) { fly.y += (floor - fly.y) * ease(25, dt); fly.climb = Math.max(fly.climb, 0); }
     fly.y = Math.max(Math.min(fly.y, CEILING), fly.under + 2.5);
     if (World.city) for (const key in MARKS) if (World.city[key]) clearOf(World.city[key], MARKS[key], dt);
+    if (dt > 1e-4) Sights.steer(dt);
     fly.vy += ((fly.y - before) / dt - fly.vy) * ease(4, dt);
     // boost: Space opens the throttle for as long as it is held
     const burning = keys.has('Space');
@@ -359,12 +448,16 @@
     // floating origin and rider frame (L left, U up, F forward)
     originK[0] = Math.round(fly.x / ORIGIN); originK[1] = Math.round(fly.z / ORIGIN);
     const ox = originK[0] * ORIGIN, oz = originK[1] * ORIGIN;
-    const pitch = Math.atan2(fly.vy, fly.speed), roll = fly.turn * .85 + .03 * Math.sin(time * 1.3);
+    let pitch = Math.atan2(fly.vy, fly.speed), roll = fly.turn * .85 + .03 * Math.sin(time * 1.3), up0 = 0, on0 = 0;
+    if (trick) {
+      const u = (trick.t += dt) / trick.long, a = 2 * Math.PI * (u - Math.sin(2 * Math.PI * u) / (2 * Math.PI) * .55);   // starts and ends gently
+      if (u >= 1) trick = null; else if (trick.kind === 'loop') { pitch += a; up0 = 19 * (1 - Math.cos(a)); on0 = 19 * Math.sin(a); } else roll += trick.kind === 'left' ? -a : a;
+    }
     const F = [Math.sin(fly.heading) * Math.cos(pitch), Math.sin(pitch), Math.cos(fly.heading) * Math.cos(pitch)];
     const L0 = [Math.cos(fly.heading), 0, -Math.sin(fly.heading)], U0 = cross(F, L0);
     const L = L0.map((v, i) => v * Math.cos(roll) + U0[i] * Math.sin(roll)), U = U0.map((v, i) => v * Math.cos(roll) - L0[i] * Math.sin(roll));
     riderRot.set([...L, ...U, ...F]);
-    const rider = [fly.x - ox, fly.y + .12 * Math.sin(time * .9), fly.z - oz];
+    const rider = [fly.x - ox + on0 * Math.sin(fly.heading), fly.y + .12 * Math.sin(time * .9) + up0, fly.z - oz + on0 * Math.cos(fly.heading)];
     const at = (l, u, f) => rider.map((v, i) => v + L[i] * l + U[i] * u + F[i] * f);
 
     // camera: orbit the rider, or ride along at the dog's eye
@@ -378,7 +471,8 @@
     } else {
       const a = cam.heading + cam.yaw, cp = Math.cos(cam.pitch);
       target = [rider[0], rider[1] + .55, rider[2]];
-      const dist = cam.dist * (1 + .16 * fly.boost);                      // the rocket pulls away from the camera under boost
+      swing += ((trick && trick.kind === 'loop' ? 1 : 0) - swing) * ease(4, dt);
+      const dist = cam.dist * (1 + .16 * fly.boost + .55 * swing);                      // the rocket pulls away from the camera under boost
       eye = [target[0] - Math.sin(a) * cp * dist, target[1] + Math.sin(cam.pitch) * dist, target[2] - Math.cos(a) * cp * dist];
       eye[1] = Math.max(eye[1], cam.ground + 1.5, 1);
     }
@@ -393,24 +487,27 @@
     air.rain = stormy * stormAt(fly.x, fly.z);
     const flash = lightning(dt, stormy, ox, oz);
     const wafted = carry(dt, air);
-    expression(dt);
+    soaked = air.rain;
+    if (dt > 1e-4) { expression(dt); Sights.update(dt, air); }
     // birds keep near the rocket's height, well clear of the ground, and stay down at night, in the cold and in the rain
     const ground = Math.max(here.elev, 0), roost = clamp(fly.y - 45, ground + 45, ground + 320);
     flock[0] += (roost - flock[0]) * (Math.abs(roost - flock[0]) > 250 ? 1 : ease(.25, dt));
-    flock[1] = .6 * (1 - air.weather[0]) * (1 - .6 * sstep(.3, .15, here.T)) * (1 - .6 * here.desert) * (1 - air.rain);
+    flock[1] = .35 * (1 - air.weather[0]) * (1 - .6 * sstep(.3, .15, here.T)) * (1 - .6 * here.desert) * (1 - air.rain);
     flock[2] = .1 + .8 * (1 - sstep(-.02, .03, here.s));                 // gulls over the sea
     const past = [Math.sin(fly.heading) * fly.speed, fly.vy, Math.cos(fly.heading) * fly.speed].map((v, i) => (wafted[i] - v) * .0125);   // a speck's travel past the camera in most of a frame, so its streaks join up from one frame to the next
     const town = World.city;                                               // a surveyed city, once its maps have arrived
     if (town && !town.shown) town.shown = engine.image('cityMap', 3, town.map, true) && engine.image('cityTop', 11, town.top, false) && (!town.land || engine.image('cityLand', 12, town.land, true)) ? 1 : -1;
     const on = town && town.shown > 0, site = t => on && t && t.base !== undefined ? [t.x - ox, t.z - oz, t.base, 1] : NOCITY;
-    const shared = {originK, macro: [atlas.x - ox, atlas.z - oz, 1 / (ATLAS * TEXEL)], city: on ? [town.x - ox, town.z - oz, town.perMetre, town.land ? 1 : 0] : NOCITY,
-      cityLook: on ? town.look || 0 : 0, eiffelSite: site(on && town.tower), arcSite: site(on && town.arch), notreSite: site(on && town.church), glassSite: site(on && town.glass)};
-    engine.probe(LOOK, 9, {...shared, probe: flag[1], probeP: [rider[0], rider[2], Math.sin(fly.heading), Math.cos(fly.heading)],
+    const shared = {originK, macro: [atlas.x - ox, atlas.z - oz, 1 / (ATLAS * TEXEL)], city: on ? [town.x - ox, town.z - oz, town.perMetre, town.coast ? 2 : town.land ? 1 : 0] : NOCITY,
+      glade: Sights.glade(ox, oz), cityLook: on ? town.look || 0 : 0, eiffelSite: site(on && town.tower), arcSite: site(on && town.arch), notreSite: site(on && town.church), glassSite: site(on && town.glass)};
+    const going = fly.heading + Math.atan2(Sights.slide, fly.speed);      // look where he is really going, when he slides round something
+    engine.probe(LOOK, 9, {...shared, probe: flag[1], probeP: [fly.x - ox, fly.z - oz, Math.sin(going), Math.cos(going)],
       probeK: -fly.turn * TURN / (2 * fly.speed), probeC: [eye[0], eye[2]]}, onProbe);
-    engine.draw({eye, target, up, zoom: 1.9 - .34 * fly.boost, origin: [ox, oz], mover: {pos: rider, rot: riderRot}, shutter: .3 + .45 * fly.boost},
+    engine.draw({eye, target, up, zoom: 1.9 - .34 * fly.boost, origin: [ox, oz], mover: {pos: rider, rot: riderRot}, props: Sights.props(ox, oz, eye), shutter: .3 + .45 * fly.boost},
       air, time, scale, {...shared, probe: flag[0], sunColor: air.sunColor, weather: air.weather,
-        riderPos: rider, riderRot, fpv: cam.first ? 1 : 0, boost: fly.boost, stormy, rainbow: force.storm !== undefined ? 1 : spell.bow, bolt, flash, blink: face.blink, lick: face.lick, wag: face.wag,
+        riderPos: rider, riderRot, fpv: cam.first ? 1 : 0, boost: fly.boost, stormy, rainbow: force.storm !== undefined ? 1 : spell.bow, bolt, flash, blink: face.blink, lick: face.lick, wag: face.wag, mood,
         flurry: specks.subarray(0, 4), flurry2: specks.subarray(4), drift: carried, streak: past, bend: -fly.turn * TURN / (2 * fly.speed), flock});
+    Sights.shoot(canvas);
     hud(dt);
     engineSound();
   }
@@ -444,12 +541,13 @@
   function launch() {
     try {
       const t0 = performance.now();
-      engine = Merlin.renderer(canvas, rocketPup(), {shader: MerlinWorldShader, effects: MerlinWorldEffects, temporal: true});
+      engine = Merlin.renderer(canvas, rocketPup(), {shader: MerlinWorldShader, effects: MerlinWorldEffects, props: MerlinProps, temporal: true});
       const gl = canvas.getContext('webgl2'), ext = gl.getExtension('WEBGL_debug_renderer_info');
       console.info(`Rufus on a Rocket: shaders ready in ${Math.round(performance.now() - t0)} ms on ${gl.getParameter(ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER)}`);
       stage = 'drawing its first frames';
       atlas.ready = false; atlas.job = null;
       bakeAtlas(Infinity);
+      Sights.start({engine, fly, cam, canvas, ground, praise, sound: play, eat(n) { face.snack = .4; face.glad = 1.2; play('crunch', n); }, hold(on) { paused = on; keys.clear(); last = performance.now(); if (sound) sound.ctx[on ? 'suspend' : 'resume'](); }});
       requestAnimationFrame(frame);
     } catch (error) {
       turnedAway = error.code === 'nocontext';
@@ -467,7 +565,7 @@
 
   // Console handle for exploring: RocketPup.go('city'), RocketPup.time(.7), RocketPup.fly.y = 300
   window.RocketPup = {
-    fly, cam, specks, force, strike, spell, stormAt, face, get sound() { return sound; }, biomes: Object.keys(World.names),
+    fly, cam, specks, mood, ground, perform, snapshot, carryOn, praise, get photo() { return photo; }, get lastPhoto() { return lastPhoto; }, develop, get trick() { return trick; }, force, strike, spell, stormAt, face, get sound() { return sound; }, biomes: Object.keys(World.names),
     go(biome) { const p = World.find(biome, fly.x, fly.z); if (p) { fly.x = p.x; fly.z = p.z; fly.floor = fly.want = fly.under = -1e9; } return p; },
     time(t) { if (t !== undefined) tod = t; return tod; },
     pause(on = !paused) { paused = on; if (sound) sound.ctx[on ? 'suspend' : 'resume'](); return paused; },

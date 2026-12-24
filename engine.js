@@ -1,7 +1,8 @@
 // Merlin 3D · signed-distance scene compiler and WebGL 2 renderer.
 // Extended for Rufus on a Rocket: organic primitives, smooth blends, live (animated) placements,
 // material finishes, custom world shaders, data textures, asynchronous GPU probes and a temporal
-// pipeline (jittered samples blended over time, motion blur, GPU frame timing).
+// pipeline (jittered samples blended over time, motion blur, GPU frame timing), and triangle meshes
+// drawn into the ray-marched picture, which cast shadows on it.
 const Merlin = (() => {
   // A string is passed through as a live GLSL expression, e.g. 'sin(clock*9.)*.2'.
   const number = value => {
@@ -93,6 +94,27 @@ const Merlin = (() => {
     ' vec2 puv;bool seen=before(gl_FragCoord.xy,depth,puv)&&fresh<.5;\n'+
     ' vec3 r=seen?mix(clamp(squash(crisp(hist,puv)),lo,hi),now,mix(.03,.3,exp(-2.*dot(off,off)))):now;\n'+
     ' r=swell(clamp(r,0.,.999));o=vec4(mix(r,vec3(0),isnan(r)),c.a);}';
+  // ---- meshes in the marched picture. The sun's view of them is drawn into a shadow map; compose then goes over
+  // the drawn scene, which says at each pixel how far away it is: that is enough to lay the meshes' shadows on it
+  // and to darken its creases and corners. The meshes are drawn into the result, hidden wherever the scene is nearer.
+  const sunlit='uniform highp sampler2DShadow casts;uniform vec3 lx,ly,lz,lo;uniform float span;\n'+
+    'float sunlight(vec3 P){if(span<=0.)return 1.;vec3 v=(P-lo)/span,q=vec3(dot(v,lx),dot(v,ly),dot(v,lz)*.25);if(any(greaterThan(abs(q),vec3(.98))))return 1.;\n'+
+    ' vec3 s=q*.5+.5;float e=.7/2048.,a=0.;s.z-=.00012;for(int i=0;i<4;i++)a+=texture(casts,s+vec3((float(i&1)*2.-1.)*e,(float(i>>1)*2.-1.)*e,0.));\n'+
+    ' return mix(.25*a,1.,smoothstep(.8,.97,max(abs(q.x),abs(q.y))));}\n';
+  const compose=head+'uniform sampler2D cur;uniform vec2 jit,low;uniform vec3 sunColor;\n'+cameras+sunlit+
+    'vec3 ray(vec2 px){vec2 uv=(2.*(px+jit)-low)/low.y;return normalize(cf*zoom+cr*uv.x+cu*uv.y);}\n'+
+    'vec3 spot(ivec2 i){i=clamp(i,ivec2(0),ivec2(low)-1);return eye+ray(vec2(i)+.5)*abs(texelFetch(cur,i,0).a);}\n'+
+    'void main(){ivec2 ic=ivec2(gl_FragCoord.xy);vec4 c=texelFetch(cur,ic,0);float z=abs(c.a);\n'+
+    ' if(z<4e4){vec3 P=eye+ray(gl_FragCoord.xy)*z;\n'+
+    '  float bright=dot(sunColor,vec3(.33)),lit=bright>.02?sunlight(P):1.;c.rgb*=mix(mix(vec3(1),vec3(.36,.44,.56),min(1.,.35+bright)),vec3(1),lit);\n'+
+    '  if(c.a>0.&&z<520.){\n'+                                                    // the normal, from whichever neighbours lie on the same surface
+    '   vec3 a=spot(ic+ivec2(1,0))-P,b=P-spot(ic-ivec2(1,0)),u=spot(ic+ivec2(0,1))-P,d=P-spot(ic-ivec2(0,1));\n'+
+    '   vec3 n=normalize(cross(dot(a,a)<dot(b,b)?a:b,dot(u,u)<dot(d,d)?u:d));if(dot(n,P-eye)>0.)n=-n;\n'+
+    '   float R=1.2+.02*z,pr=min(R*zoom*low.y/(2.*z),.12*low.y),oc=0.,spin=6.2831853*fract(52.9829189*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715)))+7.31*(jit.x+.5));\n'+
+    '   if(pr>1.5){for(int i=0;i<8;i++){float f=(float(i)+.5)/8.,g=spin+2.4*float(i);vec3 v=spot(ic+ivec2(pr*sqrt(f)*vec2(cos(g),sin(g))))-P;float vv=dot(v,v);\n'+
+    '     oc+=max(dot(v,n)/sqrt(vv+1e-4)-.12-.0006*z,0.)*smoothstep(4.*R*R,.6*R*R,vv);}\n'+
+    '    c.rgb*=1.-.8*smoothstep(520.,300.,z)*min(.24*oc,.8);}}}\n'+
+    ' o=c;}';
   // Glare: the brightest parts of the picture, a quarter size, then halved and halved again and summed back up.
   const first=head+'uniform sampler2D img,meter;uniform vec2 size;\n'+
     'void main(){vec2 uv=gl_FragCoord.xy/size,px=1./vec2(textureSize(img,0));vec4 a=vec4(0);float lg=0.;\n'+
@@ -110,7 +132,7 @@ const Merlin = (() => {
   // Exposure eases toward whatever brings the view's average brightness partway back to a middle key.
   const metering=head+'uniform sampler2D img,prev;uniform float rate,fresh;\n'+
     'void main(){float l=0.,w=0.;for(int j=0;j<5;j++)for(int i=0;i<5;i++){vec2 uv=(vec2(i,j)+.5)/5.;float k=1.2-length(uv-.5);l+=k*texture(img,uv).a;w+=k;}\n'+
-    ' float want=clamp(pow(.34/exp2(l/w),.5),.62,1.45),was=texelFetch(prev,ivec2(0),0).r;\n'+
+    ' float want=clamp(pow(.3/exp2(l/w),.5),.58,1.45),was=texelFetch(prev,ivec2(0),0).r;\n'+
     ' o=vec4(fresh>.5||!(was>0.)?want:mix(was,want,rate));}';
   // effects: optional GLSL defining vec3 effects(vec3 colour,vec3 eye,vec3 ray,float distance), drawn over the finished picture.
   const present=effects=>head+'uniform sampler2D img,glare,meter;uniform float shutter,sharp;\n'+cameras+
@@ -126,7 +148,8 @@ const Merlin = (() => {
     '  if(a.a>0.)c=mix(c,a.rgb/a.a,smoothstep(1.5,4.,len));}\n'+
     ' c=c*texelFetch(meter,ivec2(0),0).r+.12*texture(glare,uv).rgb;\n'+
     ' c=c*(2.51*c+.03)/(c*(2.43*c+.59)+.14);vec2 ndc=(2.*gl_FragCoord.xy-res)/res.y;\n'+
-    ' c=pow(clamp(c,0.,1.),vec3(.4545))*(1.-.04*dot(ndc,ndc));\n'+
+    ' c=pow(clamp(c,0.,1.),vec3(.4545));float lum=dot(c,vec3(.2126,.7152,.0722));\n'+                        // the grade: deeper shadows, richer colour, a little warmth in the light
+    ' c=clamp(mix(vec3(lum),c,1.16),0.,1.);c=mix(c,c*c*(3.-2.*c),.42)*mix(vec3(.985,.995,1.02),vec3(1.012,1.,.985),lum)*(1.-.05*dot(ndc,ndc));\n'+
     ' c=effects(c,eye,normalize(cf*zoom+cr*ndc.x+cu*ndc.y),depth);\n'+
     ' o=vec4(c+(n-.5)/255.,1.);}';
   const unit=v=>{const n=Math.hypot(v[0],v[1],v[2]);return [v[0]/n,v[1]/n,v[2]/n];};
@@ -141,8 +164,8 @@ const Merlin = (() => {
     if(!gl) throw Object.assign(Error('Enable WebGL 2 or open this scene in a WebGL 2 browser.'),{code:'nocontext'});
     // a compile or link that fails because the context went away says so, instead of handing back an empty log
     const failed=log=>gl.isContextLost()?Object.assign(Error('The WebGL context was lost while the shaders were compiling.'),{code:'lost'}):Error(log);
-    const vertex='#version 300 es\nvoid main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(p*2.-1.,0,1);}';
-    function build(fragment) {
+    const blank='#version 300 es\nvoid main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(p*2.-1.,0,1);}';
+    function build(fragment,vertex=blank) {
       const program=gl.createProgram();
       for(const [type,code] of [[gl.VERTEX_SHADER,vertex],[gl.FRAGMENT_SHADER,fragment]]) {
         const shader=gl.createShader(type);
@@ -174,8 +197,8 @@ const Merlin = (() => {
     const {locate,apply}=scene;
     gl.useProgram(scene.program);     // the scene program stays current between calls
     const floats=options.temporal&&(gl.getExtension('EXT_color_buffer_float')||gl.getExtension('EXT_color_buffer_half_float'));
-    const post=floats?{blend:build(temporal),show:build(present(options.effects)),first:build(first),halve:build(halve),widen:build(widen),meter:build(metering),
-      drawn:{w:0},history:[{w:0},{w:0}],levels:[0,1,2,3,4].map(()=>({w:0})),expo:[{w:0},{w:0}],flip:0,count:0,last:null,then:0}:null;
+    const post=floats?{blend:build(temporal),show:build(present(options.effects)),first:build(first),compose:build(compose),halve:build(halve),widen:build(widen),meter:build(metering),
+      drawn:{w:0},made:{w:0},history:[{w:0},{w:0}],levels:[0,1,2,3,4].map(()=>({w:0})),expo:[{w:0},{w:0}],flip:0,count:0,last:null,then:0}:null;
     // Makes a pass's program current, points its samplers at texture units and its output at a target.
     function pass(p,samplers,target,w,h,values) {
       gl.useProgram(p.program);
@@ -200,6 +223,61 @@ const Merlin = (() => {
         gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,t.tex,0);
         t.w=w;t.h=h;
       }
+    }
+    // Meshes: options.props is their pair of shaders, {vertex, fragment}; the fragment shader is given sunlight() above.
+    const frame='uniform vec3 eye,cr,cu,cf;uniform float zoom;uniform vec2 low,jit;uniform vec3 at;uniform mat3 turn;uniform float phase;layout(location=0)in vec3 pos;layout(location=1)in vec3 nrm;layout(location=2)in vec4 col;\n';
+    const solid=post&&options.props?build(head+sunlit+options.props.fragment,'#version 300 es\nprecision highp float;\n'+frame+options.props.vertex+
+      'void main(){vec3 v=place()-eye;float z=dot(v,cf);vec2 n=vec2(dot(v,cr),dot(v,cu))*zoom*low.y/low-2.*jit/low*z;gl_Position=vec4(n,1.00005*z-1.60004,z);}'):null;
+    const caster=solid?build('#version 300 es\nprecision mediump float;void main(){}','#version 300 es\nprecision highp float;\n'+frame+'uniform vec3 lx,ly,lz,lo;uniform float span;\n'+options.props.vertex+
+      'void main(){vec3 v=(place()-lo)/span;gl_Position=vec4(dot(v,lx),dot(v,ly),dot(v,lz)*.25,1);}'):null;
+    const shadows=solid&&{size:2048,tex:gl.createTexture(),target:gl.createFramebuffer()}, depths=solid&&gl.createRenderbuffer();
+    if(shadows) {
+      gl.activeTexture(gl.TEXTURE14);gl.bindTexture(gl.TEXTURE_2D,shadows.tex);
+      gl.texStorage2D(gl.TEXTURE_2D,1,gl.DEPTH_COMPONENT24,shadows.size,shadows.size);
+      for(const [k,v] of [[gl.TEXTURE_MIN_FILTER,gl.LINEAR],[gl.TEXTURE_MAG_FILTER,gl.LINEAR],[gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE],[gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE],[gl.TEXTURE_COMPARE_MODE,gl.COMPARE_REF_TO_TEXTURE],[gl.TEXTURE_COMPARE_FUNC,gl.LEQUAL]])
+        gl.texParameteri(gl.TEXTURE_2D,k,v);
+      gl.bindFramebuffer(gl.FRAMEBUFFER,shadows.target);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.DEPTH_ATTACHMENT,gl.TEXTURE_2D,shadows.tex,0);
+      gl.drawBuffers([gl.NONE]);gl.readBuffer(gl.NONE);gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+    }
+    const NONE=[0,0,0], ONE=[1,1,1];
+    function drawMeshes(list,program) {
+      let held=null;
+      for(const p of list) {
+        if(p.mesh!==held){gl.bindVertexArray(p.mesh.vao);held=p.mesh;}
+        program.apply({at:p.pos,turn:p.rot,phase:p.phase||0,tintA:p.tintA||ONE,tintB:p.tintB||ONE});
+        gl.drawArrays(gl.TRIANGLES,0,p.mesh.count);
+      }
+      gl.bindVertexArray(null);
+    }
+    // Finishes the drawn scene: shadows, creases and the meshes. Returns nothing; the result is on unit 13.
+    function furnish(props,environment,extras,w,h,views) {
+      const near=solid?props.filter(p=>p.shadow!==false&&Math.hypot(p.pos[0]-views.eye[0],p.pos[2]-views.eye[2])<1500+p.mesh.radius*(p.size||1)):[];
+      const bright=extras.sunColor[0]+extras.sunColor[1]+extras.sunColor[2]>.08, sky=environment.sun;
+      const lz=sky.map(v=>-v), lx=unit(cross(Math.abs(sky[1])>.99?[1,0,0]:[0,1,0],lz)), ly=cross(lz,lx), span=near.length&&bright&&sky[1]>.03?650:0;
+      let lo=[0,1,2].map(i=>views.eye[i]+views.cf[i]*(i===1?0:380));
+      if(span) {
+        const o=views.whole, t=2*span/shadows.size, dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2], far=[lo[0]+o[0],lo[1],lo[2]+o[1]];   // the map moves in whole texels, or its edges would crawl
+        const dx=dot(far,lx)%t, dy=dot(far,ly)%t;lo=lo.map((v,i)=>v-lx[i]*dx-ly[i]*dy);
+        gl.useProgram(caster.program);gl.bindFramebuffer(gl.FRAMEBUFFER,shadows.target);gl.viewport(0,0,shadows.size,shadows.size);
+        gl.enable(gl.DEPTH_TEST);gl.clear(gl.DEPTH_BUFFER_BIT);
+        caster.apply({lx,ly,lz,lo,span,clock:views.clock});drawMeshes(near,caster);
+        gl.disable(gl.DEPTH_TEST);
+      }
+      const light={lx,ly,lz,lo,span};
+      const grown=post.made.w!==w||post.made.h!==h;
+      fit(post.made,13,w,h);
+      if(grown&&solid) {
+        gl.bindRenderbuffer(gl.RENDERBUFFER,depths);gl.renderbufferStorage(gl.RENDERBUFFER,gl.DEPTH_COMPONENT24,w,h);
+        gl.bindFramebuffer(gl.FRAMEBUFFER,post.made.target);gl.framebufferRenderbuffer(gl.FRAMEBUFFER,gl.DEPTH_ATTACHMENT,gl.RENDERBUFFER,depths);
+      }
+      pass(post.compose,{cur:4,casts:14},post.made,w,h,{...views,...light,low:[w,h],sunColor:extras.sunColor});
+      gl.drawArrays(gl.TRIANGLES,0,3);
+      if(!solid||!props.length) return;
+      pass(solid,{cur:4,casts:14},post.made,w,h,{...views,...light,low:[w,h],...environment,...extras});
+      gl.enable(gl.DEPTH_TEST);gl.clear(gl.DEPTH_BUFFER_BIT);
+      drawMeshes(props,solid);
+      gl.disable(gl.DEPTH_TEST);
     }
     // GPU time of the last finished frame, where the browser can measure it.
     const timer=gl.getExtension('EXT_disjoint_timer_query_webgl2');
@@ -240,11 +318,12 @@ const Merlin = (() => {
           const cf=unit([0,1,2].map(i=>camera.target[i]-camera.eye[i])), cr=unit(cross(cf,up)), cu=cross(cr,cf);
           const mover=camera.mover||{pos:[0,0,0],rot:[1,0,0,0,1,0,0,0,1]};
           const now={eye:abs(camera.eye),cr,cu,cf,zoom,mpos:abs(mover.pos),mrot:Float32Array.from(mover.rot)}, was=post.last||now;
-          const views={res:[cw,ch],eye:camera.eye,cr,cu,cf,zoom,mpos:mover.pos,mrot:now.mrot,
+          const views={jit,whole:o,clock:time,res:[cw,ch],eye:camera.eye,cr,cu,cf,zoom,mpos:mover.pos,mrot:now.mrot,
             peye:rel(was.eye),pr:was.cr,pu:was.cu,pf:was.cf,pzoom:was.zoom,pmpos:rel(was.mpos),pmrot:was.mrot};
+          furnish(camera.props||[],environment,extras,w,h,views);
           const out=post.history[post.flip], old=post.history[1-post.flip], fresh=old.w?0:1;
           fit(out,6,cw,ch);fit(old,5,old.w||1,old.h||1);                 // the old frame stays on unit 5 for reading
-          pass(post.blend,{cur:4,hist:5},out,cw,ch,{fresh,jit,low:[w,h],...views});
+          pass(post.blend,{cur:13,hist:5},out,cw,ch,{fresh,low:[w,h],...views});
           gl.drawArrays(gl.TRIANGLES,0,3);
           // glare and exposure, on small copies of the picture (units 8 to 10 are scratch)
           const lv=post.levels, size=i=>[Math.max(1,cw>>(i+2)),Math.max(1,ch>>(i+2))], meterWas=post.expo[1-post.flip], meterNow=post.expo[post.flip];
@@ -276,6 +355,18 @@ const Merlin = (() => {
         }
         if(timing) gl.endQuery(timer.TIME_ELAPSED_EXT);
       },
+      // Uploads a mesh for camera.props: 20 bytes a vertex (three floats of position, three signed bytes of normal and
+      // one spare, four bytes of colour, the last of them its material). radius: how far it reaches from its origin.
+      mesh({data,count,radius}) {
+        const vao=gl.createVertexArray();gl.bindVertexArray(vao);
+        gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer());gl.bufferData(gl.ARRAY_BUFFER,data,gl.STATIC_DRAW);
+        gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,3,gl.FLOAT,false,20,0);
+        gl.enableVertexAttribArray(1);gl.vertexAttribPointer(1,3,gl.BYTE,true,20,12);
+        gl.enableVertexAttribArray(2);gl.vertexAttribPointer(2,4,gl.UNSIGNED_BYTE,true,20,16);
+        gl.bindVertexArray(null);gl.bindBuffer(gl.ARRAY_BUFFER,null);
+        return {vao,count,radius};
+      },
+      get meshes(){return !!solid;},
       // Milliseconds the GPU spent on a recent frame, reported once each; null when there is nothing new.
       gpuTime(){const ms=measured;measured=null;return ms;},
       // Uploads size×size RGBA floats as a data texture bound to a sampler.

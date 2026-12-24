@@ -3,7 +3,7 @@
 // dark eyes and a stars-and-stripes collar.
 // Metres. +Z is the nose of the rocket, +Y is up and +X is the dog's left.
 // Quoted numbers are live GLSL: ears, tail and tongue move with the shader clock, harder under boost;
-// blink, lick and wag are set by the game (see expression() in game.js).
+// blink, lick, wag and mood (a dive, a howl, a bark, a glance) are set by the game (see expression() in game.js).
 function rocketPup() {
   const {group, blend, cut, hide, place, sphere, box, cylinder, torus, ellipsoid, capsule} = Merlin;
   const WHITE = 0, RED = 1, STEEL = 2, CHROME = 3, FUR = 4, BEARD = 5, EYE = 6, NOSE = 7, TONGUE = 8, COLLAR = 9, GOLD = 10, LEATHER = 11,
@@ -74,14 +74,14 @@ function rocketPup() {
       ...both(s => place(ellipsoid([.052, .028, .036], BROW), s * .082, 1.068, .385, 0, s * .22)),
       place(sphere(.06, FUR), 0, 1.125, .23)
     ),
-    place(ear, .17, 1.075, .2, 0, '.6+.12*sin(clock*11.)+boost*(.18+.16*sin(clock*23.))', '-.7-.22*sin(clock*13.+1.)-boost*(.3+.16*sin(clock*27.+1.))'),
-    place(ear, -.17, 1.075, .2, 0, '-.6-.12*sin(clock*12.+2.)-boost*(.18+.16*sin(clock*25.+2.))', '-.7-.22*sin(clock*14.)-boost*(.3+.16*sin(clock*29.))'),
+    place(ear, .17, 1.075, .2, 0, '.6+.12*sin(clock*11.)+boost*(.18+.16*sin(clock*23.))', '-.7-.22*sin(clock*13.+1.)-boost*(.3+.16*sin(clock*27.+1.))-.62*mood.x-.5*mood.y'),
+    place(ear, -.17, 1.075, .2, 0, '-.6-.12*sin(clock*12.+2.)-boost*(.18+.16*sin(clock*25.+2.))', '-.7-.22*sin(clock*14.)-boost*(.3+.16*sin(clock*29.))-.62*mood.x-.5*mood.y'),
     ...both(s => place(sphere(.04, EYE), s * .086, .997, .397)),
     ...both(s => place(sphere(.0432, LID), s * .086, '.997+.042*(1.-blink)', '.4-.037*(1.-blink)')),             // eyelids: tucked under the brow, down over the eye for a blink
     place(ellipsoid([.042, .033, .03], NOSE), 0, .948, .522),
     place(ellipsoid([.05, .012, .055], MOUTH), 0, .893, .44),                                 // the roof of the mouth, hidden until the jaw drops
     place(ellipsoid([.042, .028, .045], MOUTH), 0, .874, .41),                                // the back of the mouth
-    place(jaw, 0, .895, .33, 0, 0, '.46*smoothstep(0.,.5,lick)+.06*min(lick,1.)*sin(clock*9.)')
+    place(jaw, 0, .895, .33, 0, 0, '.46*smoothstep(0.,.5,lick)+.06*min(lick,1.)*sin(clock*9.)+.62*max(mood.z,.7*mood.y)')
   );
   const collar = group(
     place(torus(.112, .022, COLLAR), 0, .80, .155, 0, 0, -1.17),
@@ -89,6 +89,9 @@ function rocketPup() {
     place(ellipsoid([.014, .018, .005], GOLD), -.016, .738, .278, 0, -.25)
   );
 
+  // The head turns on the neck: towards whatever he is looking at, and up to the sky for a howl.
+  const neck = [0, .9, .2], poise = place(place(head, ...neck.map(v => -v)), ...neck, 'mood.w*.95', 'mood.w*-.18', '-.75*mood.y+.1*mood.x-.12*mood.z');
+
   // In first person the camera sits where the head is, so the head steps aside.
-  return {materials, root: group(rocket, body, collar, hide(head, 'fpv'))};
+  return {materials, root: group(rocket, body, collar, hide(poise, 'fpv'))};
 }

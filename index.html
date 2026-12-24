@@ -5,8 +5,23 @@ canvas{width:100%;height:100dvh;display:block;touch-action:none;cursor:grab;outl
 header,footer{position:fixed;left:0;width:100%;padding:22px clamp(18px,4vw,56px);pointer-events:none;display:flex;justify-content:space-between;gap:24px;text-shadow:0 1px 12px #0009}
 header{top:0;align-items:center;background:linear-gradient(#0b161c70,transparent)}
 header strong{font:600 13px system-ui;letter-spacing:.21em}
-header nav{pointer-events:auto;display:flex;flex-wrap:wrap;justify-content:center;gap:4px 16px;font:500 12px system-ui;letter-spacing:.12em;text-transform:uppercase}
-header nav a,.credit a{color:inherit;opacity:.72;text-decoration:none}header nav a:hover,header nav a:focus-visible,.credit a:hover{opacity:1;text-decoration:underline}header nav a[aria-current]{opacity:1;border-bottom:1px solid}
+header nav{pointer-events:auto;position:relative;z-index:3;font:500 13px system-ui}
+.credit a{color:inherit;opacity:.72;text-decoration:none}.credit a:hover{opacity:1;text-decoration:underline}
+summary,#album{pointer-events:auto;font:500 13px system-ui;color:inherit;background:#0b161c66;border:1px solid #fff6df40;border-radius:20px;padding:7px 16px;cursor:pointer;list-style:none;text-shadow:none}
+summary::-webkit-details-marker{display:none}summary::after{content:'';display:inline-block;width:6px;height:6px;margin:0 0 3px 10px;border:solid;border-width:0 1.5px 1.5px 0;transform:rotate(45deg)}
+summary:hover,#album:hover{background:#0b161ca6}summary:focus-visible,#album:focus-visible,.album button:focus-visible{outline:2px solid #ffc45c;outline-offset:2px}
+nav details>div{position:absolute;top:calc(100% + 8px);left:50%;transform:translateX(-50%);width:230px;max-height:calc(100dvh - 110px);overflow:auto;padding:10px;border-radius:14px;background:#0e1d26f2;box-shadow:0 14px 40px #0008;text-shadow:none}
+nav h3{font:500 12px system-ui;opacity:.6;margin:12px 10px 4px}nav a{display:block;padding:7px 10px;border-radius:8px;color:inherit;text-decoration:none}nav a:hover,nav a:focus-visible{background:#fff6df1c;outline:none}nav a[aria-current]{color:#ffc45c}
+#caption{position:fixed;bottom:26px;left:0;right:0;margin:0;text-align:center;font:500 14px system-ui;text-shadow:0 1px 10px #000c;opacity:0;pointer-events:none;transition:opacity .3s}
+.still header,.still footer,.still .postcard{visibility:hidden!important}.still #caption{opacity:.95}
+.flash::after{content:'';position:fixed;inset:0;background:#fff;pointer-events:none;animation:flash .5s ease-out both}@keyframes flash{from{opacity:.85}to{opacity:0}}
+.postcard{position:fixed;right:clamp(18px,4vw,56px);top:84px;width:min(270px,60vw);padding:9px 9px 12px;border-radius:4px;background:#fbf6ea;color:#26333a;box-shadow:0 18px 50px #0009;transform:translateX(130%) rotate(7deg);visibility:hidden;transition:transform .7s cubic-bezier(.2,1.1,.4,1),visibility 0s .7s;pointer-events:none;display:grid;gap:3px}
+.postcard.in{transform:rotate(-2deg);visibility:visible;transition:transform .7s cubic-bezier(.2,1.1,.4,1)}.postcard img{width:100%;display:block;border-radius:2px;margin-bottom:6px}.postcard b{font:normal 21px/1.15 Georgia,serif}.postcard small,.album small{font:500 12px system-ui;letter-spacing:0;text-transform:none;opacity:.75}.postcard kbd{border-color:#26333a55}
+.album{position:fixed;inset:0;z-index:4;overflow:auto;background:#0b161cd9;opacity:0;visibility:hidden;transition:opacity .25s,visibility 0s .25s}.album.open{opacity:1;visibility:visible;transition:opacity .25s}
+.album .page{max-width:1080px;margin:0 auto;padding:40px clamp(18px,4vw,56px) 70px}.album h2{font:normal clamp(30px,4vw,48px)/1 Georgia,serif;letter-spacing:-.03em;margin:0 0 30px}.album h3{font:600 16px system-ui;margin:34px 0 12px}.album h3 a{color:#ffc45c;font:500 13px system-ui;margin-left:10px}
+.album ul{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:16px}.album li{padding:8px 8px 11px;border-radius:4px;border:1px dashed #fff6df40;display:grid;gap:3px;align-content:start}.album li b{font:normal 17px/1.2 Georgia,serif}
+.album li.got{background:#fbf6ea;color:#26333a;border:1px solid #fbf6ea}.album li img,.album li i{width:100%;aspect-ratio:8/5;object-fit:cover;border-radius:2px;margin-bottom:5px}.album li i{display:grid;place-items:center;background:#fff6df12;font:normal 34px Georgia,serif;opacity:.6}
+.album .shut{position:sticky;top:18px;float:right;font:500 13px system-ui;color:#0b161c;background:#ffc45c;border:0;border-radius:20px;padding:9px 18px;cursor:pointer}
 .credit{pointer-events:auto;text-transform:none;letter-spacing:.04em;opacity:.7}
 header span,small{font:500 12px system-ui;letter-spacing:.14em;text-transform:uppercase;opacity:.82}
 footer{bottom:0;align-items:flex-end;padding-top:64px;background:linear-gradient(transparent,#08141a99)}
@@ -48,13 +63,14 @@ kbd{font:600 11px system-ui;padding:2px 6px;border:1px solid #fff6df66;border-ra
 @keyframes slide{from{transform:translateX(-110%)}to{transform:translateX(280%)}}
 @keyframes flick{from{transform:scaleX(.82)}to{transform:scaleX(1.12)}}
 @keyframes flap{from{transform:none}to{transform:rotate(26deg)}}
-@media(max-width:640px){footer{flex-direction:column;align-items:flex-start}footer p{text-align:left}}
-@media(prefers-reduced-motion:reduce){h1.in{animation:none;opacity:1}#loading *{animation:none!important}#loading u b{width:100%;opacity:.5}}
+@media(max-width:640px){header{gap:10px}header strong{display:none}footer{flex-direction:column;align-items:flex-start}footer p{text-align:left}}
+@media(prefers-reduced-motion:reduce){h1.in{animation:none;opacity:1}.postcard,.album{transition:none!important}.flash::after{animation:none;opacity:0}#loading *{animation:none!important}#loading u b{width:100%;opacity:.5}}
 </style>
-<canvas id="view" tabindex="0" aria-label="Rufus on a Rocket: Rufus, a black yorkie poo, flying a rocket over an endless landscape. W dives and S climbs, A and D steer, hold Space to boost, drag to look around, click to switch between third and first person, M mutes the engine sound."></canvas>
-<header><strong>RUFUS ON A ROCKET</strong><span id="mode">Third person</span></header>
+<canvas id="view" tabindex="0" aria-label="Rufus on a Rocket: Rufus, a black yorkie poo, flying a rocket over an endless landscape. W dives and S climbs, A and D steer, hold Space to boost, drag to look around, click to switch between third and first person, Q and E roll, R loops, P saves a photo, C opens the postcard album, M mutes the sound."></canvas>
+<header><strong>RUFUS ON A ROCKET</strong><button id="album">Postcards</button></header>
 <footer><div><small id="alt">Altitude</small><h1 id="biome"></h1></div>
-<p><kbd>W</kbd> dive · <kbd>S</kbd> climb · <kbd>A</kbd> <kbd>D</kbd> steer · hold <kbd>Space</kbd> to boost<br>Drag to look around · scroll to zoom · <span id="swap">click to ride first person</span> · <kbd>M</kbd> sound</p></footer>
+<p><kbd>W</kbd> dive · <kbd>S</kbd> climb · <kbd>A</kbd> <kbd>D</kbd> steer · hold <kbd>Space</kbd> to boost<br><kbd>Q</kbd> <kbd>E</kbd> roll · <kbd>R</kbd> loop · <kbd>P</kbd> photo · <kbd>C</kbd> postcards · <kbd>M</kbd> sound<br>Drag to look around · scroll to zoom · <span id="swap">click to ride first person</span></p></footer>
+<p id="caption" role="status"></p>
 <div id="loading" role="status">
 <div class="stage" aria-hidden="true"><div class="l dip">
 <div class="l burn"><svg class="l flame" viewBox="0 0 420 240"><path d="M98 160Q50 140 8 160Q50 180 98 160Z" fill="#ffb347"/><path d="M98 160Q66 150 40 160Q66 170 98 160Z" fill="#fff3d0"/></svg></div>
@@ -83,17 +99,17 @@ kbd{font:600 11px system-ui;padding:2px 6px;border:1px solid #fff6df66;border-ra
 <p><kbd>W</kbd> dive · <kbd>S</kbd> climb · <kbd>A</kbd> <kbd>D</kbd> steer · hold <kbd>Space</kbd> to boost</p>
 </div>
 <p id="error" role="alert"></p>
-<script src="shader.js?v=35"></script><script src="engine.js?v=35"></script><script src="pup.js?v=35"></script>
+<script src="shader.js?v=36"></script><script src="engine.js?v=36"></script><script src="props.js?v=36"></script><script src="pup.js?v=36"></script><script src="places.js?v=36"></script>
 <script>
 // The invented world is the game; ?world=earth swaps in real terrain (a prototype) and waits for its first tiles.
 (async () => {
   const earth = new URLSearchParams(location.search).get('world') === 'earth';
-  const load = src => new Promise((ok, no) => { const s = document.createElement('script'); s.src = src + '?v=35'; s.onload = ok; s.onerror = no; document.body.append(s); });
+  const load = src => new Promise((ok, no) => { const s = document.createElement('script'); s.src = src + '?v=36'; s.onload = ok; s.onerror = no; document.body.append(s); });
   try {
     await load(earth ? 'earth.js' : 'world.js');
+    Places.menu();
     if (earth) await World.ready;
-    else document.querySelector('header strong').insertAdjacentHTML('afterend', '<nav><a href="./" aria-current="true">Invented world</a><a href="?world=earth&at=sf">San Francisco</a><a href="?world=earth&at=paris">Paris</a></nav>');
-    await load('game.js');
+    await load('sights.js'); await load('game.js');
   } catch (error) { document.getElementById('error').textContent = 'The game could not load.'; document.body.classList.add('ready'); }
 })();
 </script></html>

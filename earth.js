@@ -4,9 +4,8 @@
 // latitude, so the land has the right shape but not the real land cover. The planet is a miniature:
 // one metre of the game is MINI real metres in every direction, which keeps slopes true, fits the
 // highest ranges under the flight ceiling and makes a continent crossable in an evening.
-// Two places are the exception: San Francisco and Paris are flown at full size, with every building and
-// street where the survey puts it (tools/bake-city.js bakes the surveys into the maps in sf/ and paris/).
-// Those two are on the page's menu; the miniature places are still reached by their addresses (?at=alps).
+// Some places are the exception (mini: 1 in places.js): San Francisco, Paris and New York are flown at full size, with
+// every building and street where the survey puts it (tools/bake-city.js bakes the surveys into the maps in sf/, paris/ and nyc/).
 // It offers the same interface as world.js; index.html loads one or the other.
 const World = (() => {
   const params = new URLSearchParams(location.search);
@@ -27,26 +26,11 @@ const World = (() => {
   }
   const fbm = (x, z, s) => (2 * noise(x, z, s) - 1 + .5 * (2 * noise(x * 2.03 + 17.7, z * 2.03 - 9.3, s + 101) - 1)) / 1.5;   // about -1..1
 
-  // Where a flight can begin. heading: radians clockwise from north.
-  const PLACES = {
-    alps: {name: 'The Alps', lat: 46.05, lon: 7.76, heading: 3.9},
-    canyon: {name: 'Grand Canyon', lat: 35.96, lon: -112.12, heading: .15},
-    yosemite: {name: 'Yosemite', lat: 37.70, lon: -119.78, heading: 1.35},
-    fuji: {name: 'Mount Fuji', lat: 35.20, lon: 138.58, heading: .65},
-    hawaii: {name: 'Hawaii', lat: 19.75, lon: -154.92, heading: 4.8},
-    rio: {name: 'Rio de Janeiro', lat: -23.06, lon: -43.15, heading: 0},
-    fjords: {name: 'Norwegian Fjords', lat: 61.05, lon: 5.2, heading: 1.4},
-    bay: {name: 'San Francisco Bay', lat: 37.80, lon: -122.62, heading: 1.57},
-    // mini: real metres to the game's metre · city: the folder of a surveyed city · credit: whose survey it is
-    sf: {name: 'San Francisco', lat: 37.806, lon: -122.378, heading: 4.0, mini: 1, city: 'sf',
-      credit: 'buildings and streets: <a href="https://data.sf.gov/" target="_blank" rel="noopener">DataSF</a> (City and County of San Francisco)'},
-    paris: {name: 'Paris', lat: 48.8530, lon: 2.2760, heading: 1.15, mini: 1, city: 'paris',
-      credit: 'buildings, streets, water and trees: <a href="https://geoservices.ign.fr/bdtopo" target="_blank" rel="noopener">BD TOPO®</a> (IGN)'}
-  };
-  const chosen = params.get('at') in PLACES ? params.get('at') : 'alps';
+  // Where a flight can begin, and what is there to see, is listed in places.js.
+  const PLACES = Places.all;
   const place = params.has('lat') && params.has('lon')
     ? {name: 'Earth', lat: clamp(Number(params.get('lat')) || 0, -78, 78), lon: Number(params.get('lon')) || 0, heading: Number(params.get('heading')) || 0}
-    : PLACES[chosen];
+    : PLACES[Places.here];
   const MINI = place.mini || 5, ZOOM = MINI === 1 ? 11 : 9, ACROSS = 2 ** ZOOM, N = 256 * ACROSS;
 
   // The map is flat (Web Mercator), scaled so that distances are right at the latitude the flight began.
@@ -165,9 +149,13 @@ const World = (() => {
     cover = {w: top.width, h: top.height, data: bytes(top), per: perMetre / 4, green: land && {w: land.width, h: land.height, data: bytes(land), per: perMetre / 2}};
     names.city = m.name;
     const mark = at => at && spot(at[1], at[0]);   // where a monument stands that the shader builds itself
-    city = {x: corner.x, z: corner.z, perMetre, map, top, land, look: m.look || 0, tower: mark(m.tower), arch: mark(m.arch), church: mark(m.church), glass: mark(m.glass)};
+    city = {x: corner.x, z: corner.z, perMetre, map, top, land, look: m.look || 0, coast: m.coast || 0, tower: mark(m.tower), arch: mark(m.arch), church: mark(m.church), glass: mark(m.glass)};
     stamp++;
   }).catch(() => {});
+  // For the things in the sky: the tallest roof within 128 m of a point (above the sea), and whether it is over mapped water.
+  const cellAt = (x, z, m) => { const i = Math.floor((x - city.x) * m.per), j = Math.floor((z - city.z) * m.per); return i < 0 || j < 0 || i >= m.w || j >= m.h ? -1 : (j * m.w + i) * 4; };
+  const tall = (x, z) => { if (!city) return 0; const k = cellAt(x, z, cover); return k < 0 ? 0 : 2 * cover.data[k + 2]; };
+  const wet = (x, z) => { if (!city || !cover.green) return false; const k = cellAt(x, z, cover.green); return k >= 0 && cover.green.data[k] < 122; };
   // Inside the survey nothing is invented: no formula town, farms or dunes, and level ground under the streets.
   // Trees fill the open ground (parks densely, back gardens thinly).
   function survey(x, z, o, land) {
@@ -191,6 +179,7 @@ const World = (() => {
       }
       o.forest = land * .9 * sstep(0, .08, leafy / 25);
     }
+    if (city.coast && !(u < 0 || v < 0 || u > cover.w || v > cover.h)) o.elev = Math.max(o.elev, 2.6);   // the shader cuts the harbour out of the land by the survey's own shoreline
     o.T = Math.min(o.T, .655);                                             // few palms
     o.rug = land ? 0 : .003;
     o.city = built > 0;
@@ -206,7 +195,7 @@ const World = (() => {
     const land = h > .5 ? 1 : 0, X = x / 650, Z = z / 650, polar = Math.abs(lat);
     // Temperature falls from a sea-level value set by latitude to the value at which the shader lays snow at
     // exactly the height of the real snow line here (the shader's own snow line climbs with temperature).
-    const sea = 27 - .42 * Math.max(polar - 10, 0) - .5 * Math.max(polar - 55, 0), snowAt = (sea + 4.5) / .0055;   // °C at sea level · metres
+    const sea = 27 - .42 * Math.max(polar - 10, 0) - .5 * Math.max(polar - 55, 0), snowAt = place.snow || (sea + 4.5) / .0055;   // °C at sea level · metres
     const warm = clamp((sea + 14.5) / 40, 0, .95), sn = clamp((snowAt / MINI + 400) / 1900, .02, .98);
     const frost = .14 + .46 * (.5 - Math.sin(Math.asin(1 - 2 * sn) / 3));
     const T = warm > frost + .02 && snowAt > 300 ? warm - (warm - frost) * Math.max(h, 0) / snowAt : Math.min(warm, frost - .02) - .0001 * Math.max(h, 0);
@@ -219,9 +208,9 @@ const World = (() => {
     const level = 1 - sstep(.05, .16, slope);
     o.urban = settled(x, z) * land * (1 - sstep(.1, .28, slope));
     o.river = 600; o.bed = 0;                                             // rivers and lakes are not in the height data
-    o.desert = sstep(.3, .45, o.T) * sstep(.25, .7, dry) * land;
+    o.desert = place.rocky ? 0 : sstep(.3, .45, o.T) * sstep(.25, .7, dry) * land;
     o.meadow = sstep(.02, .26, fbm(X / 15 + 7, Z / 15, 61)) * sstep(.26, .36, o.T) * sstep(.74, .62, o.T) * sstep(.26, .4, o.W) * land * (1 - sstep(.12, .35, slope));
-    o.farm = land * level * (1 - sstep(.1, .5, o.desert)) * sstep(.34, .42, o.T) * sstep(-.14, .12, fbm(X / 10, Z / 10 + 3, 67)) * (1 - o.meadow) * (1 - sstep(.3, .6, o.urban));
+    o.farm = land * level * (1 - sstep(.1, .5, o.desert)) * sstep(.34, .42, o.T) * sstep(-.14, .12, fbm(X / 10, Z / 10 + 3, 67)) * (1 - o.meadow) * (1 - sstep(.3, .6, o.urban)) * (place.wild ? 0 : 1);
     let forest = sstep(.4, .62, o.W + .3 * fbm(X / 4.5, Z / 4.5, 71) + .25 * sstep(.06, .3, slope)) * (1 - .93 * o.farm) * (1 - .92 * o.meadow);
     forest = Math.max(forest, .05 + .06 * o.meadow) * (1 - sstep(.15, .55, o.desert)) * land * (1 - sstep(.25, .5, o.urban)) * sstep(.02, .08, o.T - frost) * (1 - sstep(.75, 1.1, slope));   // none above the tree line or on cliffs
     o.forest = Math.max(forest, .22 * sstep(.08, .2, o.urban) * (1 - sstep(.4, .6, o.urban)));
@@ -287,17 +276,14 @@ const World = (() => {
   });
   const header = document.querySelector('header');
   if (header) {
-    document.title = 'Rufus on a Rocket · Earth';
-    header.querySelector('strong').textContent = 'RUFUS ON A ROCKET · ' + (place.city ? place.name.toUpperCase() : 'EARTH');
-    const nav = document.createElement('nav');
-    nav.innerHTML = '<a href="./">Invented world</a>' + Object.entries(PLACES).filter(([, p]) => p.city).map(([k, p]) => '<a href="?world=earth&at=' + k + '"' + (p === place ? ' aria-current="true"' : '') + '>' + p.name + '</a>').join('');
-    header.insertBefore(nav, header.lastElementChild);
+    document.title = 'Rufus on a Rocket · ' + place.name;
+    header.querySelector('strong').textContent = 'RUFUS ON A ROCKET';
     const where = document.createElement('small');
     where.id = 'where';
     document.querySelector('footer div').prepend(where);
     const credit = document.createElement('small');
     credit.className = 'credit';
-    credit.innerHTML = 'Prototype · ' + (place.city ? place.name + ' at full size · ' + place.credit : 'the planet at 1:' + MINI) + ' · elevation: <a href="https://registry.opendata.aws/terrain-tiles/" target="_blank" rel="noopener">Terrain Tiles</a> (Mapzen, AWS Open Data)';
+    credit.innerHTML = (place.credit ? place.name + ' at full size · ' + place.credit : MINI === 1 ? 'the land at full size' : 'the planet at 1:' + MINI) + ' · elevation: <a href="https://registry.opendata.aws/terrain-tiles/" target="_blank" rel="noopener">Terrain Tiles</a> (Mapzen, AWS Open Data)';
     document.querySelector('footer p').append(document.createElement('br'), credit);
     setInterval(() => {
       const f = window.RocketPup && RocketPup.fly;
@@ -307,5 +293,5 @@ const World = (() => {
     }, 500);
   }
 
-  return {sample, bake, biome, names, find, start, ready, atlas: 512, texel: 80, mini: MINI, latitude, longitude, spot, height, get stamp() { return stamp; }, get city() { return city; }};
+  return {sample, bake, biome, names, find, start, ready, atlas: 512, texel: 80, mini: MINI, latitude, longitude, spot, height, tall, wet, get stamp() { return stamp; }, get city() { return city; }};
 })();
